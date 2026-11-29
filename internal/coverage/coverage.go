@@ -4,7 +4,6 @@
 package coverage
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/VardrSec/vardrgate/internal/model"
@@ -19,46 +18,58 @@ type Endpoint struct {
 
 // Report summarizes coverage of a spec by a set of test cases.
 type Report struct {
-	Total         int        `json:"total"`
-	TestedCount   int        `json:"tested_count"`
-	UntestedCount int        `json:"untested_count"`
-	PercentTested float64    `json:"percent_tested"`
-	Tested        []Endpoint `json:"tested"`
-	Untested      []Endpoint `json:"untested"`
+	Total          int             `json:"total"`
+	TestedCount    int             `json:"tested_count"`
+	UntestedCount  int             `json:"untested_count"`
+	PercentTested  float64         `json:"percent_tested"`
+	Tested         []Endpoint      `json:"tested"`
+	Untested       []Endpoint      `json:"untested"`
+	AmbiguousCases []AmbiguousCase `json:"ambiguous_cases,omitempty"`
 }
 
-// Analyze matches each spec operation against the test cases. An operation is
-// covered when a case shares its HTTP method and its request path matches the
-// operation's path template (with `{param}` segments treated as wildcards, and
-// matched against the tail of the request path so server base paths are ignored).
+// AmbiguousCase identifies an input case and the equally specific operations it matched.
+type AmbiguousCase struct {
+	CaseIndex  int        `json:"case_index"`
+	CaseID     string     `json:"case_id,omitempty"`
+	Candidates []Endpoint `json:"candidates"`
+}
+
+type route struct {
+	Endpoint
+	segments []string
+	literals int
+}
+
+// Analyze credits each case to its most specific matching operation.
 func Analyze(spec openapi.Spec, cases []model.AuthorizationTestCase) Report {
-	// Pre-split each case into (method, path segments).
-	type caseReq struct {
-		method string
-		segs   []string
+	var routes []route
+	for _, op := range spec.Operations() {
+		r := route{Endpoint: Endpoint{Method: op.Method, Path: op.Path}, segments: pathSegments(op.Path)}
+		for _, segment := range r.segments {
+			if !isParam(segment) {
+				r.literals++
+			}
+		}
+		routes = append(routes, r)
 	}
-	reqs := make([]caseReq, 0, len(cases))
-	for _, c := range cases {
-		reqs = append(reqs, caseReq{
-			method: strings.ToUpper(c.Request.Method),
-			segs:   pathSegments(requestPath(c.Request.URL)),
-		})
+
+	covered := make(map[Endpoint]bool)
+	var ambiguous []AmbiguousCase
+	for i, c := range cases {
+		matches := bestMatches(routes, strings.ToUpper(c.Request.Method), pathSegments(requestPath(c.Request.URL)))
+		if len(matches) == 1 {
+			covered[matches[0]] = true
+		} else if len(matches) > 1 {
+			ambiguous = append(ambiguous, AmbiguousCase{CaseIndex: i, CaseID: c.ID, Candidates: matches})
+		}
 	}
 
 	var tested, untested []Endpoint
-	for _, ep := range endpoints(spec) {
-		tmpl := pathSegments(ep.Path)
-		covered := false
-		for _, r := range reqs {
-			if r.method == ep.Method && matchSuffix(tmpl, r.segs) {
-				covered = true
-				break
-			}
-		}
-		if covered {
-			tested = append(tested, ep)
+	for _, r := range routes {
+		if covered[r.Endpoint] {
+			tested = append(tested, r.Endpoint)
 		} else {
-			untested = append(untested, ep)
+			untested = append(untested, r.Endpoint)
 		}
 	}
 
@@ -68,52 +79,36 @@ func Analyze(spec openapi.Spec, cases []model.AuthorizationTestCase) Report {
 		pct = float64(len(tested)) / float64(total) * 100
 	}
 	return Report{
-		Total:         total,
-		TestedCount:   len(tested),
-		UntestedCount: len(untested),
-		PercentTested: pct,
-		Tested:        tested,
-		Untested:      untested,
+		Total:          total,
+		TestedCount:    len(tested),
+		UntestedCount:  len(untested),
+		PercentTested:  pct,
+		Tested:         tested,
+		Untested:       untested,
+		AmbiguousCases: ambiguous,
 	}
 }
 
-// endpoints returns every operation in the spec, sorted by path then method.
-func endpoints(spec openapi.Spec) []Endpoint {
-	paths := make([]string, 0, len(spec.Paths))
-	for p := range spec.Paths {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-
-	order := []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-	var out []Endpoint
-	for _, p := range paths {
-		item := spec.Paths[p]
-		has := map[string]bool{}
-		for _, mo := range operationsOf(item) {
-			has[mo] = true
+// Prefer the longest matching suffix, then the one with the most literal segments.
+// Keep ties in spec operation order so the report can explain the ambiguity.
+func bestMatches(routes []route, method string, path []string) []Endpoint {
+	var matches []Endpoint
+	var bestLength, bestLiterals int
+	for _, r := range routes {
+		if r.Method != method || !matchSuffix(r.segments, path) {
+			continue
 		}
-		for _, m := range order {
-			if has[m] {
-				out = append(out, Endpoint{Method: m, Path: p})
-			}
+		length := len(r.segments)
+		if length < bestLength || (length == bestLength && r.literals < bestLiterals) {
+			continue
 		}
-	}
-	return out
-}
-
-// operationsOf lists the HTTP methods defined on a path item.
-func operationsOf(item openapi.PathItem) []string {
-	var out []string
-	for m, op := range map[string]*openapi.Operation{
-		"GET": item.Get, "POST": item.Post, "PUT": item.Put, "PATCH": item.Patch,
-		"DELETE": item.Delete, "HEAD": item.Head, "OPTIONS": item.Options,
-	} {
-		if op != nil {
-			out = append(out, m)
+		if length != bestLength || r.literals != bestLiterals {
+			matches = matches[:0]
+			bestLength, bestLiterals = length, r.literals
 		}
+		matches = append(matches, r.Endpoint)
 	}
-	return out
+	return matches
 }
 
 // requestPath extracts the path portion of a URL, tolerating a bare path.

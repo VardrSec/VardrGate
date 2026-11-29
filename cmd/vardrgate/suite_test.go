@@ -234,6 +234,72 @@ func TestPolicyRun_DefaultJSONContractIsUnchanged(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &single); err != nil {
 		t.Errorf("without --out, stdout must be the JSON result: %v", err)
 	}
+	if strings.Contains(stdout, `"missing_policy_roles"`) {
+		t.Error("a fully bound policy reported missing roles")
+	}
+}
+
+func TestPolicyRun_ReportsRolesWithoutIdentities(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := writeFiles(t, map[string]string{
+		"policy.yaml": "api:\n  endpoint: GET /profile\nexpect:\n  visitor: allow\n  reader: skip\n  peer: deny\n",
+		"ids.json":    `[{"id":"visitor","role":"visitor","credential":{"type":"static_header"}}]`,
+	})
+	args := []string{"run", "--policy", filepath.Join(dir, "policy.yaml"), "--identities", filepath.Join(dir, "ids.json"),
+		"--base", srv.URL, "--allow-private-targets", "--fail-on", "high", "--fail-on-inconclusive"}
+	run := func(t *testing.T, extra ...string) (string, error) {
+		t.Helper()
+		return captureStdout(t, func() error { return runPolicy(append(args, extra...)) })
+	}
+
+	t.Run("strict fails before requests", func(t *testing.T) {
+		_, err := run(t, "--strict-identity-preflight")
+		var executionError exitError
+		if err == nil || errors.As(err, &executionError) || !strings.Contains(err.Error(), "peer") || !strings.Contains(err.Error(), "reader") || requests.Load() != 0 {
+			t.Fatalf("strict validation: err=%v requests=%d", err, requests.Load())
+		}
+	})
+	t.Run("ordinary reports partial coverage", func(t *testing.T) {
+		sarif := filepath.Join(dir, "result.sarif")
+		stdout, err := run(t, "--sarif", sarif)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			engine.Result
+			Missing []string `json:"missing_policy_roles"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(result.Missing, ",") != "peer,reader" || len(result.Executions) != 1 || result.Executions[0].IdentityID != "visitor" || len(result.Assessments) != 1 || len(result.Findings) != 0 {
+			t.Errorf("unexpected role coverage or execution: %s", stdout)
+		}
+		runLog := readSARIF(t, sarif)["runs"].([]any)[0].(map[string]any)
+		inv := runLog["invocations"].([]any)[0].(map[string]any)
+		notes, _ := inv["toolExecutionNotifications"].([]any)
+		if inv["executionSuccessful"] != true || len(runLog["results"].([]any)) != 0 || len(notes) != 1 {
+			t.Errorf("expected one coverage warning and zero findings: %v", inv)
+		} else {
+			note := notes[0].(map[string]any)
+			msg := note["message"].(map[string]any)["text"].(string)
+			if note["level"] != "warning" || !strings.Contains(msg, "peer") || !strings.Contains(msg, "reader") {
+				t.Errorf("unexpected coverage notification: %v", note)
+			}
+		}
+		for _, format := range []string{"text", "markdown"} {
+			output, err := run(t, "--format", format)
+			if err != nil || !strings.Contains(output, "peer") || !strings.Contains(output, "reader") || strings.Contains(output, "✅ No findings") {
+				t.Errorf("%s coverage: err=%v\n%s", format, err, output)
+			}
+		}
+	})
 }
 
 func TestSourcePath_IsRelativeWithForwardSlashes(t *testing.T) {

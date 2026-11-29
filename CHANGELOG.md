@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Keep request URLs and query values out of HTTP failure diagnostics.
+- List standalone policy roles that have no identity. Strict identity preflight
+  rejects these bindings before sending a request.
+- Credit each case to at most one OpenAPI operation and report ambiguous matches.
+
 - Add six reviewable authorization cases and a separate unsupported-contract
   control, replayed against paired loopback fixtures through the existing CLI tests.
 

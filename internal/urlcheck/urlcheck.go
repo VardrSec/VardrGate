@@ -2,6 +2,7 @@ package urlcheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -53,12 +54,12 @@ func mustCIDR(cidr string) *net.IPNet {
 func Check(_ context.Context, rawURL string, allowPrivate bool) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid url: %w", err)
+		return errors.New("invalid URL syntax: expected an http or https scheme and host")
 	}
 	switch u.Scheme {
 	case "http", "https":
 	default:
-		return fmt.Errorf("scheme %q not allowed; use http or https", u.Scheme)
+		return errors.New("URL scheme not allowed; use http or https")
 	}
 	host := u.Hostname()
 	if host == "" {

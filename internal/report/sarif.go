@@ -248,6 +248,13 @@ func SARIF(w io.Writer, cases []Case, toolVersion string) error {
 	results := []sarifResult{}
 	for _, c := range cases {
 		id := c.Result.TestCaseID
+		if len(c.Result.MissingPolicyRoles) > 0 {
+			inv.Notifications = append(inv.Notifications, sarifNotification{
+				Level:     "warning",
+				Message:   sarifText{Text: fmt.Sprintf("Case %s: %s", id, MissingRoleWarning(c.Result.MissingPolicyRoles))},
+				Locations: location(c.Source),
+			})
+		}
 		if reason := notTested(c.Result); reason != "" {
 			inv.ExecutionSuccessful = false
 			inv.Notifications = append(inv.Notifications, sarifNotification{

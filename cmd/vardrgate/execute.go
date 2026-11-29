@@ -402,6 +402,7 @@ Flags:
 	}
 
 	var cases []suite.Case
+	var missingRoles []string
 	if *suitePath != "" {
 		// Per-policy bindings live in the suite file. Accepting them on the
 		// command line as well would leave it unclear which one won.
@@ -434,7 +435,8 @@ Flags:
 				return fmt.Errorf("%s is required (or use --suite)", name)
 			}
 		}
-		tc, err := compilePolicy(*policyPath, *identitiesPath, policy.Bindings{
+		var tc model.AuthorizationTestCase
+		tc, missingRoles, err = compilePolicy(*policyPath, *identitiesPath, policy.Bindings{
 			RequireIdentityPreflight: *strictPreflight,
 			TestCaseID:               *caseID,
 			BaseURL:                  *baseURL,
@@ -444,6 +446,9 @@ Flags:
 		})
 		if err != nil {
 			return err
+		}
+		if *strictPreflight && len(missingRoles) > 0 {
+			return fmt.Errorf("strict policy requires every declared role to be bound. %s", report.MissingRoleWarning(missingRoles))
 		}
 		cases = []suite.Case{{Source: *policyPath, TestCase: tc}}
 	}
@@ -480,6 +485,7 @@ Flags:
 				Error:      err.Error(),
 			}
 		}
+		res.MissingPolicyRoles = missingRoles
 		results = append(results, res)
 		reported = append(reported, report.Case{Source: sourcePath(c.Source), Result: res})
 	}
@@ -499,16 +505,20 @@ Flags:
 	return gateInconclusive(results, *failOnInconclusive)
 }
 
-func compilePolicy(policyPath, identitiesPath string, b policy.Bindings) (model.AuthorizationTestCase, error) {
+func compilePolicy(policyPath, identitiesPath string, b policy.Bindings) (model.AuthorizationTestCase, []string, error) {
 	p, err := policy.Load(policyPath)
 	if err != nil {
-		return model.AuthorizationTestCase{}, err
+		return model.AuthorizationTestCase{}, nil, err
 	}
 	b.Identities, err = policy.LoadIdentities(identitiesPath)
 	if err != nil {
-		return model.AuthorizationTestCase{}, err
+		return model.AuthorizationTestCase{}, nil, err
 	}
-	return p.Compile(b)
+	tc, err := p.Compile(b)
+	if err != nil {
+		return model.AuthorizationTestCase{}, nil, err
+	}
+	return tc, p.MissingRoles(tc.Identities), nil
 }
 
 // runDemo executes the bundled policy against a local vulnerable fixture so a
