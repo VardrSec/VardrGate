@@ -38,7 +38,24 @@ jobs:
         run: go test -race ./...
 
       - name: Build
-        run: go build -trimpath -buildvcs=false ./...
+        run: go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/" ./...
+
+      - name: Validate example policies and suite offline
+        shell: bash
+        env:
+          VARDRGATE_BASE_URL: https://api.example.invalid
+          VARDRGATE_OWNER_USER_ID: "42"
+          VARDRGATE_OWNER_TOKEN: example-owner
+          VARDRGATE_OTHER_USER_TOKEN: example-other
+        run: |
+          for policy in examples/*.policy.yaml; do
+            echo "Validating $policy"
+            "$RUNNER_TEMP/vardrgate" policy validate --policy "$policy" \
+              --identities examples/identities.json --base "$VARDRGATE_BASE_URL" \
+              --param "user_id=$VARDRGATE_OWNER_USER_ID"
+          done
+          echo "Validating examples/suite.yaml"
+          "$RUNNER_TEMP/vardrgate" policy validate --suite examples/suite.yaml
 
       # Fails on a known vulnerability reachable from this module's code.
       - name: Vulnerability check
