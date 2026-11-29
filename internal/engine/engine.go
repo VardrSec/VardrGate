@@ -47,6 +47,8 @@ type Result struct {
 	// setup step, so the rest of the suite still runs and reports. Run never
 	// sets it; the CLI also uses a fixed code for interrupted guarded jobs.
 	Error string `json:"error,omitempty"`
+	// MissingPolicyRoles records declared roles without bindings in a standalone policy run.
+	MissingPolicyRoles []string `json:"missing_policy_roles,omitempty"`
 }
 
 // PreflightFailed reports whether an identity preflight check did not pass, in

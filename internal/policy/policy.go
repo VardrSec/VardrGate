@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/VardrSec/vardrgate/internal/model"
@@ -28,6 +29,22 @@ type Policy struct {
 	Response       ResponseSpec             `yaml:"response"`
 	Verify         *VerifySpec              `yaml:"verify"`
 	DenialProfiles map[string]DenialProfile `yaml:"denial_profiles"`
+}
+
+// MissingRoles returns the declared expectation roles with no identity binding.
+func (p Policy) MissingRoles(identities []model.Identity) []string {
+	bound := make(map[string]bool, len(identities))
+	for _, id := range identities {
+		bound[id.Role] = true
+	}
+	var missing []string
+	for role := range p.Expect {
+		if !bound[role] {
+			missing = append(missing, role)
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }
 
 // VerifySpec declares a write verifier: a separate reader, bound by role, that

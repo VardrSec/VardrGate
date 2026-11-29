@@ -3,12 +3,16 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/VardrSec/vardrgate/internal/engine"
 	"github.com/VardrSec/vardrgate/internal/model"
+	"github.com/VardrSec/vardrgate/internal/report"
 )
 
 // clientForTest returns a Client that allows loopback targets,
@@ -241,6 +245,46 @@ func TestExecute_NetworkErrorCaptured(t *testing.T) {
 	}
 	if result.ObservedOutcome != model.OutcomeError {
 		t.Fatalf("expected ObservedOutcome error, got %q", result.ObservedOutcome)
+	}
+}
+
+func TestRequestFailureReportsOmitQueryValues(t *testing.T) {
+	const marker = "synthetic-query-marker"
+	for _, test := range []struct {
+		name, url, diagnostic string
+		kind                  model.ExecutionErrorKind
+		transportErr          error
+	}{
+		{"timeout", "https://example.invalid/books", "timed out", model.ErrorKindNetwork, fmt.Errorf("%s: %w", marker, context.DeadlineExceeded)},
+		{"transport", "https://example.invalid/books", "HTTP request failed", model.ErrorKindNetwork, errors.New(marker)},
+		{"invalid URL", "https://example.invalid/%zz?token=" + marker, "invalid", model.ErrorKindURLValidation, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := New(&http.Client{Transport: projectionTransport(func(*http.Request) (*http.Response, error) {
+				if test.transportErr == nil {
+					t.Fatal("invalid URL reached transport")
+				}
+				return nil, test.transportErr
+			})})
+			ex := c.Execute(t.Context(), model.Identity{ID: "reader"}, model.RequestTemplate{
+				Method: http.MethodGet, URL: test.url, QueryParams: map[string]string{"token": marker},
+			})
+			if ex.ErrorKind != test.kind || ex.ObservedOutcome != model.OutcomeError {
+				t.Fatalf("unexpected failure classification: %s, %s", ex.ErrorKind, ex.ObservedOutcome)
+			}
+			res := engine.Result{Executions: []model.ExecutionResult{ex}}
+			data, err := json.Marshal(res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var text strings.Builder
+			report.TextCase(&text, res)
+			for _, output := range []string{string(data), text.String()} {
+				if strings.Contains(output, marker) || !strings.Contains(output, test.diagnostic) {
+					t.Error("report must explain the failure without including request values")
+				}
+			}
+		})
 	}
 }
 

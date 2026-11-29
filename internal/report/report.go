@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/VardrSec/vardrgate/internal/engine"
@@ -23,6 +24,15 @@ import (
 type Case struct {
 	Source string
 	Result engine.Result
+}
+
+// MissingRoleWarning names the policy roles that have no identity to run.
+func MissingRoleWarning(roles []string) string {
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = strconv.Quote(role)
+	}
+	return "Roles without identities: " + strings.Join(names, ", ")
 }
 
 // notTested returns why a case tested nothing, or "" when it tested something.
@@ -147,6 +157,9 @@ func Text(w io.Writer, cases []Case) error {
 // TextCase writes one result's executions and findings. The demo uses it
 // directly so its narrative and `--format text` cannot drift apart.
 func TextCase(b *strings.Builder, res engine.Result) {
+	if len(res.MissingPolicyRoles) > 0 {
+		fmt.Fprintln(b, MissingRoleWarning(res.MissingPolicyRoles))
+	}
 	if reason := notTested(res); reason != "" {
 		fmt.Fprintf(b, "NOT TESTED: %s.\n", reason)
 	}
@@ -182,7 +195,7 @@ func TextCase(b *strings.Builder, res engine.Result) {
 		}
 	}
 	if len(res.Findings) == 0 {
-		if notTested(res) == "" && len(inc) == 0 {
+		if notTested(res) == "" && len(inc) == 0 && len(res.MissingPolicyRoles) == 0 {
 			b.WriteString("No findings.\n")
 		}
 		return
@@ -206,7 +219,11 @@ func Markdown(w io.Writer, cases []Case) error {
 
 	b.WriteString("| Case | Source | Result |\n|---|---|---|\n")
 	for _, c := range cases {
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", md(c.Result.TestCaseID), md(c.Source), caseVerdict(c.Result))
+		verdict := caseVerdict(c.Result)
+		if len(c.Result.MissingPolicyRoles) > 0 {
+			verdict += "<br>" + md(MissingRoleWarning(c.Result.MissingPolicyRoles))
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", md(c.Result.TestCaseID), md(c.Source), verdict)
 	}
 	b.WriteString("\n### Identity assessments\n\nScanner conclusions; findings require operator confirmation. Credential preflights are point-in-time checks.\n\n| Case | Identity | Expected | Assessed | Credentials | Write readback | Evidence |\n|---|---|---|---|---|---|---|\n")
 	for _, c := range cases {
@@ -273,6 +290,9 @@ func caseVerdict(res engine.Result) string {
 	if len(res.Findings) == 0 {
 		if n := len(res.Inconclusive()); n > 0 {
 			return fmt.Sprintf("⚠️ No findings; %s", plural(n, "inconclusive assessment", "inconclusive assessments"))
+		}
+		if len(res.MissingPolicyRoles) > 0 {
+			return "⚠️ No findings for bound roles"
 		}
 		return "✅ No findings"
 	}

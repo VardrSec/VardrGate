@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/VardrSec/vardrgate/internal/model"
@@ -208,26 +207,21 @@ func (e Entry) compile(dir, base, defaultIdentities string, opts Options, loadId
 // error: a role in expect with no identity is a control that silently goes
 // untested while the run reports clean.
 func bindRoles(p policy.Policy, all []model.Identity) ([]model.Identity, error) {
-	have := map[string]bool{}
 	var ids []model.Identity
 	verifier := p.VerifierRole()
+	foundVerifier := false
 	for _, id := range all {
-		if _, ok := p.Expect[id.Role]; ok || (verifier != "" && id.Role == verifier) {
-			ids = append(ids, id)
-			have[id.Role] = true
+		if verifier != "" && id.Role == verifier {
+			foundVerifier = true
+		} else if _, binds := p.Expect[id.Role]; !binds {
+			continue
 		}
+		ids = append(ids, id)
 	}
-	if verifier != "" && !have[verifier] {
+	if verifier != "" && !foundVerifier {
 		return nil, fmt.Errorf("no identity has role %q, which the policy's verify.as requires", verifier)
 	}
-	var missing []string
-	for role := range p.Expect {
-		if !have[role] {
-			missing = append(missing, role)
-		}
-	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
+	if missing := p.MissingRoles(ids); len(missing) > 0 {
 		return nil, fmt.Errorf("no identity has role %s, which the policy's expect map requires", strings.Join(quote(missing), ", "))
 	}
 	return ids, nil

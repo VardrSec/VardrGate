@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,8 @@ const (
 	defaultTimeout      = 30 * time.Second
 	defaultMaxBodyBytes = 5 * 1024 * 1024 // 5 MB
 )
+
+var errAddressBlocked = errors.New("target address blocked")
 
 // Config controls client behavior. Zero values use safe defaults.
 type Config struct {
@@ -83,7 +86,7 @@ func buildHTTPClient(allowPrivate bool) *http.Client {
 
 			for _, a := range addrs {
 				if err := urlcheck.CheckIP(a.IP, allowPrivate); err != nil {
-					return nil, fmt.Errorf("target address blocked: %w", err)
+					return nil, errAddressBlocked
 				}
 			}
 
@@ -129,7 +132,7 @@ func (c *Client) Execute(ctx context.Context, identity model.Identity, tmpl mode
 
 	req, err := c.buildRequest(reqCtx, identity, tmpl)
 	if err != nil {
-		result.Error = fmt.Sprintf("build request: %s", err)
+		result.Error = "could not build HTTP request"
 		result.ErrorKind = model.ErrorKindBuildRequest
 		result.ObservedOutcome = model.OutcomeError
 		return result
@@ -140,7 +143,7 @@ func (c *Client) Execute(ctx context.Context, identity model.Identity, tmpl mode
 	result.DurationMS = time.Since(start).Milliseconds()
 
 	if err != nil {
-		result.Error = fmt.Sprintf("execute request: %s", err)
+		result.Error = requestFailure(err)
 		result.ErrorKind = model.ErrorKindNetwork
 		result.ObservedOutcome = model.OutcomeError
 		return result
@@ -150,7 +153,7 @@ func (c *Client) Execute(ctx context.Context, identity model.Identity, tmpl mode
 	lr := io.LimitReader(resp.Body, c.cfg.MaxBodyBytes+1)
 	body, err := io.ReadAll(lr)
 	if err != nil {
-		result.Error = fmt.Sprintf("read body: %s", err)
+		result.Error = "could not read response body"
 		result.ErrorKind = model.ErrorKindBodyRead
 		result.ObservedOutcome = model.OutcomeError
 		return result
@@ -167,6 +170,25 @@ func (c *Client) Execute(ctx context.Context, identity model.Identity, tmpl mode
 	result.Body = body
 	result.Headers = selectedHeaders(resp.Header)
 	return result
+}
+
+// Transport errors can contain the full URL and arbitrary text from a transport.
+// Only persist diagnostics derived from recognized error types.
+func requestFailure(err error) string {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "HTTP request canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "HTTP request timed out"
+	case errors.As(err, &dnsErr):
+		return "could not resolve target hostname"
+	case errors.Is(err, errAddressBlocked):
+		return errAddressBlocked.Error()
+	default:
+		return "HTTP request failed before a response was received"
+	}
 }
 
 // buildRequest constructs an *http.Request with credentials applied.

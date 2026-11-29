@@ -112,6 +112,12 @@ Supported credential types are `bearer`, `api_key_header` and `static_header`. A
 session cookie is a `static_header` whose `header` is `Cookie`. An anonymous
 caller is a `static_header` with no header.
 
+A standalone `policy run --policy` runs the identities supplied. If any roles
+in `expect` have no identity, Gate lists them in the JSON `missing_policy_roles`
+field, text and Markdown reports, and a SARIF warning. This includes roles
+marked `skip`. With `--strict-identity-preflight`, Gate exits 1 before sending
+any requests when a role has no identity.
+
 ## Test a whole API
 
 A suite runs many policies against one environment as one command with one exit
@@ -462,6 +468,10 @@ vardrgate coverage --spec openapi.json --cases cases.json
 Maps case definitions to spec operations, using the output labels tested/untested
 and a percentage. This shows authoring gaps; it does not execute cases or measure
 verified controls, successful assessments or overall API security coverage.
+Each case counts toward at most one operation. Gate first matches the longest path
+suffix, then prefers the route with the most literal segments. A tie appears in
+`ambiguous_cases` with the zero-based case index and candidate operations. That
+case contributes no coverage.
 
 ## HTTP API
 
