@@ -118,7 +118,7 @@ Usage:
 
 Commands:
   demo       Run a bundled policy against a local vulnerable fixture (no setup)
-  policy     Execute a declarative policy, or a suite of them (--suite)
+  policy     Validate or run a declarative policy or suite (--suite)
   run        Execute a job envelope or a file of test cases
   discover   Draft policies from an OpenAPI spec for you to complete
   gen        Generate starter test cases from an OpenAPI spec or Postman collection
@@ -145,6 +145,7 @@ Output (policy run, run):
 Examples:
   vardrgate demo
   vardrgate discover --spec openapi.json --out policies/
+  vardrgate policy validate --suite suite.yaml
   vardrgate policy run --policy profile.yaml --base https://api.example.com \
       --param user_id=42 --identities identities.json --fail-on high
   vardrgate policy run --suite suite.yaml --fail-on high \

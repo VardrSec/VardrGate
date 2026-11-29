@@ -244,7 +244,7 @@ func TestRunPolicy_RejectsUnknownSubcommand(t *testing.T) {
 }
 
 func TestRunPolicyRun_RequiresItsFlags(t *testing.T) {
-	err := runPolicyRun([]string{"--base", "https://example.com"})
+	err := runPolicy([]string{"run", "--base", "https://example.com"})
 	if err == nil || !strings.Contains(err.Error(), "required") {
 		t.Fatalf("expected a required-flag error, got %v", err)
 	}

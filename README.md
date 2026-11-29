@@ -145,6 +145,35 @@ are reported at once. If one entry fails at run time, such as a failed setup
 step, it is reported as not run and the rest of the suite still runs. An entry
 may also set `tenant`, `id` and its own `identities` file.
 
+## Validate policies offline
+
+`policy validate` uses the same compilation and case validation as `policy run`.
+It reads the policy, identities, parameters and referenced environment variables
+locally and sends no HTTP requests. Dummy values that satisfy the input rules
+are sufficient. A live run checks transport restrictions, credentials and the
+API's access decisions.
+
+Run both examples from the repository root with the binary built from this checkout.
+
+```sh
+(
+  set -e
+  export VARDRGATE_OWNER_TOKEN=example-owner VARDRGATE_OTHER_USER_TOKEN=example-other
+  export VARDRGATE_BASE_URL=https://api.example.invalid VARDRGATE_OWNER_USER_ID=42
+
+  ./vardrgate policy validate --policy examples/profile_ownership.policy.yaml \
+    --identities examples/identities.json --base "$VARDRGATE_BASE_URL" \
+    --param user_id="$VARDRGATE_OWNER_USER_ID"
+
+  ./vardrgate policy validate --suite examples/suite.yaml
+)
+```
+
+Exit `0` means the inputs passed validation. Exit `1` indicates invalid inputs or
+usage. A standalone policy warns about unbound roles in `expect` and can still
+pass. With `--strict-identity-preflight`, an unbound role fails validation.
+Suites always require an identity for each declared role.
+
 ## Run it in CI
 
 `--fail-on` is what makes VardrGate a CI check:
