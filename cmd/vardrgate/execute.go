@@ -333,46 +333,45 @@ Flags:
 	return gateInconclusive(results, *failOnInconclusive)
 }
 
-// runPolicy dispatches the policy subcommands. Only "run" exists today; the
-// subcommand form leaves room for "validate" or "compile" without another
-// top-level verb.
 func runPolicy(args []string) error {
+	const usage = "usage: vardrgate policy <run|validate> --policy <file> --base <url> --identities <file> [flags]\n       vardrgate policy <run|validate> --suite <file> [flags]"
 	if len(args) == 0 {
-		return errors.New("usage: vardrgate policy run --policy <file> --base <url> --identities <file> [flags]")
+		return errors.New(usage)
 	}
 	switch args[0] {
-	case "run":
-		return runPolicyRun(args[1:])
+	case "run", "validate":
+		return processPolicies(args[0], args[1:])
 	case "-h", "--help", "help":
-		fmt.Println("usage: vardrgate policy run --policy <file> --base <url> --identities <file> [flags]")
+		fmt.Println(usage)
 		return nil
 	default:
-		return fmt.Errorf("unknown policy subcommand %q (want: run)", args[0])
+		return fmt.Errorf("unknown policy subcommand %q (want: run or validate)", args[0])
 	}
 }
 
-// runPolicyRun compiles declarative policies against a concrete environment and
-// executes them: one policy with --policy, or a suite of them with --suite.
-// This is the path the policy format was written for: before it, internal/policy
-// compiled test cases that nothing could run.
-func runPolicyRun(args []string) error {
-	fs := flag.NewFlagSet("policy run", flag.ContinueOnError)
+// Both commands bind and validate the same cases. Only run creates an HTTP client.
+func processPolicies(command string, args []string) error {
+	execute := command == "run"
+	fs := flag.NewFlagSet("policy "+command, flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), `Usage: vardrgate policy run --policy <file> --base <url> --identities <file> [flags]
-       vardrgate policy run --suite <file> [--base <url>] [flags]
+		description := "Compiles and validates policies locally without sending requests."
+		if execute {
+			description = "Compiles declarative policies against one environment and executes them."
+		}
+		fmt.Fprintf(fs.Output(), `Usage: vardrgate policy %[1]s --policy <file> --base <url> --identities <file> [flags]
+       vardrgate policy %[1]s --suite <file> [--base <url>] [flags]
 
-Compiles declarative policies against one environment and executes them.
+%[2]s
 
 The identities file is a JSON array of identities whose "role" matches a key in
 the policy's expect map. Credential values may reference environment variables
 as ${VAR}, so the file can be committed next to the policy without secrets.
 
 A suite file lists many policies with their path parameters and shares one
-identities file between them, so a whole API runs as one command with one exit
-code. --base overrides the suite's base URL.
+identities file between them. --base overrides the suite's base URL.
 
 Flags:
-`)
+`, command, description)
 		fs.PrintDefaults()
 	}
 	policyPath := fs.String("policy", "", "path to the YAML policy file (required unless --suite)")
@@ -384,21 +383,33 @@ Flags:
 	tenant := fs.String("tenant", "", "tenant the target object belongs to; enables cross_tenant_access without reading it from the response")
 	allowMutating := fs.Bool("allow-mutating", false, "confirm that replaying an unsafe method (POST/PUT/PATCH/DELETE) once per identity is intended")
 	caseID := fs.String("id", "", "test case id (default: derived from the endpoint)")
-	out := addOutputFlags(fs)
-	failOn := fs.String("fail-on", failOnNone, "exit 2 when a finding at or above this severity is reported (none, info, low, medium, high, critical)")
-	failOnInconclusive := fs.Bool("fail-on-inconclusive", false, "exit 4 when an identity with an allow or deny expectation could not be judged")
-	allowPrivate := fs.Bool("allow-private-targets", false, "permit loopback and private-network targets")
 	strictPreflight := fs.Bool("strict-identity-preflight", false, "require principal preflight for every assessed credentialed identity")
-	timeout := fs.Duration("timeout", 0, "per-request timeout (0 uses the client default)")
+	var out outputs
+	var failOn string
+	var failOnInconclusive, allowPrivate bool
+	var timeout time.Duration
+	if execute {
+		out = addOutputFlags(fs)
+		fs.StringVar(&failOn, "fail-on", failOnNone, "exit 2 when a finding at or above this severity is reported (none, info, low, medium, high, critical)")
+		fs.BoolVar(&failOnInconclusive, "fail-on-inconclusive", false, "exit 4 when an identity with an allow or deny expectation could not be judged")
+		fs.BoolVar(&allowPrivate, "allow-private-targets", false, "permit loopback and private-network targets")
+		fs.DurationVar(&timeout, "timeout", 0, "per-request timeout (0 uses the client default)")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := out.validate(); err != nil {
-		return err
-	}
-	threshold, err := parseFailOn(*failOn)
-	if err != nil {
-		return err
+	var threshold model.Severity
+	var err error
+	if execute {
+		if err := out.validate(); err != nil {
+			return err
+		}
+		threshold, err = parseFailOn(failOn)
+		if err != nil {
+			return err
+		}
+	} else if fs.NArg() != 0 {
+		return errors.New("policy validate accepts flags only")
 	}
 
 	var cases []suite.Case
@@ -419,7 +430,7 @@ Flags:
 			return err
 		}
 		if !flagProvided(fs, "fail-on-inconclusive") {
-			*failOnInconclusive = s.FailOnInconclusive
+			failOnInconclusive = s.FailOnInconclusive
 		}
 		var strictOverride *bool
 		if flagProvided(fs, "strict-identity-preflight") {
@@ -464,8 +475,16 @@ Flags:
 	if err := validateSuite(compiled, ""); err != nil {
 		return err
 	}
+	if !execute {
+		summary := "Validated " + plural(len(cases), "case", "cases") + ".\n"
+		if len(missingRoles) > 0 {
+			summary += report.MissingRoleWarning(missingRoles) + "\n"
+		}
+		_, err := fmt.Print(summary)
+		return err
+	}
 
-	cfg := client.Config{AllowPrivateTargets: *allowPrivate, Timeout: *timeout}
+	cfg := client.Config{AllowPrivateTargets: allowPrivate, Timeout: timeout}
 	eng := engine.New(client.NewWithConfig(nil, cfg))
 	results := make([]engine.Result, 0, len(cases))
 	reported := make([]report.Case, 0, len(cases))
@@ -502,7 +521,7 @@ Flags:
 	if err := gate(results, threshold); err != nil {
 		return err
 	}
-	return gateInconclusive(results, *failOnInconclusive)
+	return gateInconclusive(results, failOnInconclusive)
 }
 
 func compilePolicy(policyPath, identitiesPath string, b policy.Bindings) (model.AuthorizationTestCase, []string, error) {

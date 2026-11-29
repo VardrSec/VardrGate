@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add `vardrgate policy validate` to check standalone policy and suite inputs
+  locally before a live run.
 - Keep request URLs and query values out of HTTP failure diagnostics.
 - List standalone policy roles that have no identity. Strict identity preflight
   rejects these bindings before sending a request.
