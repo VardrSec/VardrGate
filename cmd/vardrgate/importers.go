@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/VardrSec/vardrgate/internal/coverage"
 	"github.com/VardrSec/vardrgate/internal/discover"
+	"github.com/VardrSec/vardrgate/internal/engine"
 	"github.com/VardrSec/vardrgate/internal/model"
 	"github.com/VardrSec/vardrgate/internal/openapi"
 	"github.com/VardrSec/vardrgate/internal/postman"
@@ -113,27 +115,43 @@ Flags:
 	return nil
 }
 
-// reportCoverage matches a set of test cases against an OpenAPI spec and writes
-// a tested/untested coverage report as JSON (to --out or stdout).
+// reportCoverage reads case definitions and optional saved results entirely offline.
 func reportCoverage(args []string) error {
 	fs := flag.NewFlagSet("coverage", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), `Usage: vardrgate coverage --spec <file> --cases <file> [flags]
 
-Reports which operations in a spec have an authorization test and which do not.
+Show which OpenAPI operations have case definitions, ran, and have conclusive evidence.
+Supply saved Gate JSON results to measure execution. No requests are sent.
 
 Flags:
 `)
 		fs.PrintDefaults()
 	}
 	specPath := fs.String("spec", "", "path to an OpenAPI 3 JSON spec (required)")
-	casesPath := fs.String("cases", "", "path to a JSON array of test cases (required)")
+	casesPath := fs.String("cases", "", "path to an unresolved JSON case object or array (required)")
+	var resultPaths []string
+	fs.Func("results", "saved Gate JSON result object or array (repeat for each file)", func(path string) error {
+		resultPaths = append(resultPaths, path)
+		return nil
+	})
+	allowUnbound := fs.Bool("allow-unbound-result", false, "allow digestless results to match by unique case ID")
+	legacy := fs.Bool("legacy", false, "write the original definition-only tested/untested JSON")
 	outPath := fs.String("out", "", "path to write the report (default: stdout)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *specPath == "" || *casesPath == "" {
 		return errors.New("--spec and --cases are required")
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected argument; use --results for each saved result file")
+	}
+	if *legacy && len(resultPaths) != 0 {
+		return errors.New("--legacy cannot be used with --results")
+	}
+	if *allowUnbound && len(resultPaths) == 0 {
+		return errors.New("--allow-unbound-result requires --results")
 	}
 
 	specData, err := os.ReadFile(*specPath)
@@ -145,14 +163,79 @@ Flags:
 		return err
 	}
 
-	casesData, err := os.ReadFile(*casesPath)
+	objects, err := coverageObjects(*casesPath)
 	if err != nil {
 		return fmt.Errorf("read cases: %w", err)
 	}
-	var cases []model.AuthorizationTestCase
-	if err := json.Unmarshal(casesData, &cases); err != nil {
-		return fmt.Errorf("parse cases: %w", err)
+	cases := make([]model.AuthorizationTestCase, len(objects))
+	evidence := coverage.Evidence{Supplied: len(resultPaths) != 0, AllowUnbound: *allowUnbound}
+	evidence.Digests = make([]string, len(objects))
+	for i, raw := range objects {
+		if err := json.Unmarshal(raw, &cases[i]); err != nil {
+			return fmt.Errorf("parse case %d: %w", i, err)
+		}
+		// Apply the run command's digest rules to each original template, even
+		// when multiple definitions share an ID. Never resolve credential values.
+		if evidence.Supplied && portableRegression(cases[i]) == nil {
+			evidence.Digests[i] = inputDigest(raw)
+		}
+	}
+	for _, path := range resultPaths {
+		results, err := readCoverageResults(path)
+		if err != nil {
+			return fmt.Errorf("read results %q: %w", path, err)
+		}
+		evidence.Results = append(evidence.Results, results...)
 	}
 
-	return writeJSON(*outPath, coverage.Analyze(spec, cases))
+	report := coverage.Analyze(spec, cases, evidence)
+	if *legacy {
+		return writeJSON(*outPath, report.Legacy())
+	}
+	return writeJSON(*outPath, report)
+}
+
+// Gate writes a single result for a policy and an array for a suite.
+func coverageObjects(path string) ([]json.RawMessage, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] == '{' {
+		return []json.RawMessage{data}, nil
+	}
+	var objects []json.RawMessage
+	if err := json.Unmarshal(data, &objects); err != nil || objects == nil {
+		return nil, errors.New("expected a JSON object or array of objects")
+	}
+	for i, raw := range objects {
+		if raw[0] != '{' {
+			return nil, fmt.Errorf("entry %d: expected a JSON object", i)
+		}
+	}
+	return objects, nil
+}
+
+func readCoverageResults(path string) ([]engine.Result, error) {
+	objects, err := coverageObjects(path)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]engine.Result, len(objects))
+	for i, raw := range objects {
+		// The wire format always contains executions, including null for a case
+		// that failed before running. Other JSON reports can also contain case IDs.
+		var shape struct {
+			ID         *string         `json:"test_case_id"`
+			Executions json.RawMessage `json:"executions"`
+		}
+		if err := json.Unmarshal(raw, &shape); err != nil || shape.ID == nil || shape.Executions == nil {
+			return nil, fmt.Errorf("entry %d: expected a Gate result with test_case_id and executions", i)
+		}
+		if err := json.Unmarshal(raw, &results[i]); err != nil {
+			return nil, fmt.Errorf("entry %d: invalid Gate result: %w", i, err)
+		}
+	}
+	return results, nil
 }

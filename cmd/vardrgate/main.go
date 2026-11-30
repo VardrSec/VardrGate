@@ -122,7 +122,7 @@ Commands:
   run        Execute a job envelope or a file of test cases
   discover   Draft policies from an OpenAPI spec for you to complete
   gen        Generate starter test cases from an OpenAPI spec or Postman collection
-  coverage   Report which OpenAPI operations have authorization tests
+  coverage   Report OpenAPI case definitions, executions, and conclusive results
   regression Save an operator-confirmed finding as an existing-engine test case
   serve      Run the HTTP API (the default when no command is given)
   version    Print the version

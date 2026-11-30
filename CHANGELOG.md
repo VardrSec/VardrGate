@@ -8,6 +8,9 @@
 - List standalone policy roles that have no identity. Strict identity preflight
   rejects these bindings before sending a request.
 - Credit each case to at most one OpenAPI operation and report ambiguous matches.
+- Report defined, executed and conclusive cases per operation in `vardrgate coverage`.
+  Supply saved result JSON with `--results` or use `--legacy` for the previous
+  definition-only output.
 
 - Add six reviewable authorization cases and a separate unsupported-contract
   control, replayed against paired loopback fixtures through the existing CLI tests.

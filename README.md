@@ -492,15 +492,36 @@ See [policy-assisted discovery](docs/policy-assisted-discovery.md).
 
 ```sh
 vardrgate coverage --spec openapi.json --cases cases.json
+vardrgate coverage --spec openapi.json --cases cases.json --results run.json --out coverage.json
 ```
 
-Maps case definitions to spec operations, using the output labels tested/untested
-and a percentage. This shows authoring gaps; it does not execute cases or measure
-verified controls, successful assessments or overall API security coverage.
-Each case counts toward at most one operation. Gate first matches the longest path
-suffix, then prefers the route with the most literal segments. A tie appears in
-`ambiguous_cases` with the zero-based case index and candidate operations. That
-case contributes no coverage.
+Gate reads the spec, case definitions and saved result JSON offline. The default
+report (schema version 2) lists each supported method and path under `operations`.
+
+| Field on each operation | What earns one case |
+| --- | --- |
+| `defined_cases` | A case definition matches this method and path. |
+| `executed_cases` | A saved result from a declared identity shows a resource response or an independently verified write effect. Setup and preflight alone earn zero. |
+| `conclusive_cases` | One run reached a decision for every identity with an allow or deny expectation in the case. Both a confirmed violation and a confirmed expected outcome qualify. |
+
+The summary counts operations with at least one case in each column. For example,
+an operation with three definitions and one conclusive case contributes one to
+`conclusive_count`. Percentages use the total number of supported operations.
+With no result file, `results_supplied` is false and both observed counts are zero.
+Repeat `--results` to combine saved runs. Each case counts once per column.
+Separate partial runs cannot combine to produce a conclusion.
+
+Use the original case JSON with the result object or array from Gate. By default,
+Gate matches a unique case ID and its input digest. For an older or digestless
+result, use `--allow-unbound-result` only if you can confirm which case version
+ran. The report counts these matches in `id_only_results`. A digest mismatch
+always leaves the result unattributed. See `unattributed_results` for the reason
+and zero-based result index across the supplied files.
+
+Each case matches at most one operation. Gate prefers the longest matching path
+suffix, then the route with the most literal segments. Ties appear under
+`ambiguous_cases` and earn zero coverage. For consumers of the original
+definition-only `tested` and `untested` JSON, use `--legacy` without `--results`.
 
 ## HTTP API
 
