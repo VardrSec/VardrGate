@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/VardrSec/vardrgate/internal/coverage"
 	"github.com/VardrSec/vardrgate/internal/discover"
 	"github.com/VardrSec/vardrgate/internal/model"
 )
@@ -132,8 +134,93 @@ func TestReportCoverage_WritesAReport(t *testing.T) {
 	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatalf("report is not valid JSON: %v", err)
 	}
-	if len(report) == 0 {
-		t.Error("coverage report is empty")
+	if report["defined_count"] != float64(1) || report["executed_count"] != float64(0) ||
+		report["conclusive_count"] != float64(0) || report["results_supplied"] != false || report["percent_tested"] != nil {
+		t.Fatalf("definition-only report: %s", raw)
+	}
+}
+
+func TestReportCoverage_SavedEvidenceAndLegacyOutput(t *testing.T) {
+	specPath := writeTemp(t, "spec.json", miniSpec)
+	// An unresolved credential placeholder must not require a secret to calculate a source digest.
+	const tc = `{"id":"user","request":{"method":"GET","url":"https://offline.invalid/users/1"},"identities":[{"id":"reader","credential":{"type":"bearer","value":"${COVERAGE_OFFLINE_TOKEN}"}}],"expected_access":[{"identity_id":"reader","decision":"allow"}]}`
+	casesPath := writeTemp(t, "case.json", tc)
+	args := []string{"--spec", specPath, "--cases", casesPath}
+	const observation = `"executions":[{"identity_id":"reader","status_code":200}],"assessments":[{"identity_id":"reader","expected_access":"allow","decision":"allowed","execution_index":0}],"findings":[]`
+	bound := fmt.Sprintf(`{"test_case_id":"user","input_digest":%q,%s}`, inputDigest([]byte(tc)), observation)
+	unbound := `{"test_case_id":"user",` + observation + "}"
+	onePath := writeTemp(t, "one.json", bound)
+	suitePath := writeTemp(t, "suite.json", "["+bound+","+unbound+"]")
+	missingPath := writeTemp(t, "old.json", unbound)
+	emptyPath := writeTemp(t, "empty.json", "[]")
+	call := func(flags ...string) string {
+		t.Helper()
+		out, err := captureStdout(t, func() error { return reportCoverage(append(args, flags...)) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name                                       string
+		flags                                      []string
+		executed, conclusive, idOnly, unattributed int
+	}{
+		{"bound object and array", []string{"--results", onePath, "--results", suitePath}, 1, 1, 0, 1},
+		{"missing digest", []string{"--results", missingPath}, 0, 0, 0, 1},
+		{"explicit ID only", []string{"--allow-unbound-result", "--results", missingPath}, 1, 1, 1, 0},
+		{"empty result array", []string{"--results", emptyPath}, 0, 0, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var report coverage.Report
+			if err := json.Unmarshal([]byte(call(tt.flags...)), &report); err != nil {
+				t.Fatal(err)
+			}
+			if !report.ResultsSupplied || report.Total != 1 || report.DefinedCount != 1 || report.ExecutedCount != tt.executed ||
+				report.ConclusiveCount != tt.conclusive || report.IDOnlyResults != tt.idOnly || len(report.UnattributedResults) != tt.unattributed {
+				t.Fatalf("wrong report: %+v", report)
+			}
+			if len(report.Operations) != 1 {
+				t.Fatalf("wrong operations: %+v", report.Operations)
+			}
+			op := report.Operations[0]
+			if op.Method != "GET" || op.Path != "/users/{id}" || op.DefinedCases != 1 || op.ExecutedCases != tt.executed || op.ConclusiveCases != tt.conclusive {
+				t.Fatalf("wrong operation: %+v", op)
+			}
+			if tt.unattributed > 0 && report.UnattributedResults[0].Reason != "missing_input_digest" {
+				t.Fatalf("unexplained result: %+v", report.UnattributedResults)
+			}
+		})
+	}
+	var legacy map[string]any
+	if err := json.Unmarshal([]byte(call("--legacy")), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy) != 6 || legacy["tested_count"] != float64(1) || legacy["percent_tested"] != float64(100) ||
+		legacy["untested_count"] != float64(0) || legacy["tested"] == nil {
+		t.Fatalf("unexpected legacy shape: %+v", legacy)
+	}
+}
+
+func TestReportCoverage_RejectsBadEvidenceBeforeWriting(t *testing.T) {
+	specPath := writeTemp(t, "spec.json", miniSpec)
+	casesPath := writeTemp(t, "cases.json", "[]")
+	outPath := filepath.Join(t.TempDir(), "report.json")
+	for _, bad := range []string{`null`, `[null]`, `[]]`, `{"runs":[]}`, `{"id":"a","request":{}}`, `{"test_case_id":"x"}`, `{"test_case_id":"x","executions":"yes"}`} {
+		resultPath := writeTemp(t, "invalid.json", bad)
+		err := reportCoverage([]string{"--spec", specPath, "--cases", casesPath, "--results", resultPath, "--out", outPath})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", resultPath)) {
+			t.Errorf("expected file-scoped error for %s; got %v", bad, err)
+		}
+	}
+	for _, flags := range [][]string{{"--legacy", "--results", "unused"}, {"--allow-unbound-result"}, {"extra.json"}} {
+		args := []string{"--spec", specPath, "--cases", casesPath, "--out", outPath}
+		if err := reportCoverage(append(args, flags...)); err == nil {
+			t.Errorf("accepted incompatible flags %v", flags)
+		}
+	}
+	if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+		t.Fatal("rejected input created an output file")
 	}
 }
 
