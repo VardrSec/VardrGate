@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Evaluate CORS probe responses across identities and report the strongest
+  finding when the first response lacks it.
 - Add `vardrgate policy validate` to check standalone policy and suite inputs
   locally before a live run.
 - Keep request URLs and query values out of HTTP failure diagnostics.
