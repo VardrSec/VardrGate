@@ -97,6 +97,7 @@ jobs:
           version: 0.1.0
           args: demo
           step-summary: "false"
+          verify-attestation: "false" # legacy release predates provenance
 
       - name: Findings at or above --fail-on fail the step
         id: gated

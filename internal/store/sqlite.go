@@ -38,6 +38,10 @@ func NewSQLite(path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("enable WAL: %w", err)
 	}
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000;`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("set SQLite busy timeout: %w", err)
+	}
 	schema := `
 CREATE TABLE IF NOT EXISTS jobs (
 	id         TEXT PRIMARY KEY,
@@ -85,6 +89,8 @@ func (s *SQLite) Create(job Job) (Job, error) {
 	}
 	now := s.now()
 	job.Status = StatusPending
+	job.ClaimedBy = ""
+	job.LeaseUntil = time.Time{}
 	job.CreatedAt = now
 	job.UpdatedAt = now
 	if err := s.insert(job); err != nil {
@@ -128,74 +134,85 @@ func (s *SQLite) Pending() []Job {
 func (s *SQLite) Claim(id, runner string) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job, err := s.load(id)
-	if err == sql.ErrNoRows {
-		return Job{}, ErrNotFound
-	} else if err != nil {
-		return Job{}, err
-	}
-	if job.Status != StatusPending {
-		return Job{}, ErrAlreadyClaimed
-	}
-	job.Status = StatusClaimed
-	job.ClaimedBy = runner
-	job.UpdatedAt = s.now()
-	if err := s.update(job); err != nil {
-		return Job{}, err
-	}
-	return job, nil
+	return s.change(id, func(job *Job, now time.Time) error {
+		if job.Status != StatusPending {
+			return ErrAlreadyClaimed
+		}
+		if runner == "" {
+			return ErrClaimMismatch
+		}
+		job.Status = StatusClaimed
+		job.ClaimedBy = runner
+		job.UpdatedAt = now
+		job.LeaseUntil = now.Add(ClaimLeaseDuration)
+		return nil
+	})
 }
 
-func (s *SQLite) AppendEvent(id string, ev Event) error {
+func (s *SQLite) Renew(id, runner string) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job, err := s.load(id)
-	if err == sql.ErrNoRows {
-		return ErrNotFound
-	} else if err != nil {
-		return err
-	}
-	if ev.At.IsZero() {
-		ev.At = s.now()
-	}
-	job.Events = append(job.Events, ev)
-	if ev.Kind == "running" && job.Status == StatusClaimed {
-		job.Status = StatusRunning
-	}
-	job.UpdatedAt = s.now()
-	return s.update(job)
+	return s.change(id, func(job *Job, now time.Time) error {
+		if err := claimActive(job, runner, now); err != nil {
+			return err
+		}
+		job.LeaseUntil = now.Add(ClaimLeaseDuration)
+		job.UpdatedAt = now
+		return nil
+	})
 }
 
-func (s *SQLite) SetResult(id string, result json.RawMessage) error {
+func (s *SQLite) AppendEvent(id, runner string, ev Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job, err := s.load(id)
-	if err == sql.ErrNoRows {
-		return ErrNotFound
-	} else if err != nil {
-		return err
-	}
-	job.Result = result
-	job.UpdatedAt = s.now()
-	return s.update(job)
+	_, err := s.change(id, func(job *Job, now time.Time) error {
+		if err := claimActive(job, runner, now); err != nil {
+			return err
+		}
+		if ev.At.IsZero() {
+			ev.At = now
+		}
+		job.Events = append(job.Events, ev)
+		if ev.Kind == "running" && job.Status == StatusClaimed {
+			job.Status = StatusRunning
+		}
+		job.UpdatedAt = now
+		return nil
+	})
+	return err
 }
 
-func (s *SQLite) Complete(id, status, errMsg string) error {
+func (s *SQLite) SetResult(id, runner string, result json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.change(id, func(job *Job, now time.Time) error {
+		if err := claimActive(job, runner, now); err != nil {
+			return err
+		}
+		job.Result = result
+		job.UpdatedAt = now
+		return nil
+	})
+	return err
+}
+
+func (s *SQLite) Complete(id, runner, status, errMsg string) error {
 	if status != StatusDone && status != StatusFailed {
 		return ErrInvalidStatus
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job, err := s.load(id)
-	if err == sql.ErrNoRows {
-		return ErrNotFound
-	} else if err != nil {
-		return err
-	}
-	job.Status = status
-	job.ErrorMessage = errMsg
-	job.UpdatedAt = s.now()
-	return s.update(job)
+	_, err := s.change(id, func(job *Job, now time.Time) error {
+		if err := claimActive(job, runner, now); err != nil {
+			return err
+		}
+		job.Status = status
+		job.ErrorMessage = errMsg
+		job.LeaseUntil = time.Time{}
+		job.UpdatedAt = now
+		return nil
+	})
+	return err
 }
 
 func (s *SQLite) Heartbeat(info RunnerInfo) {
@@ -285,15 +302,20 @@ func (s *SQLite) AuditLog(limit int) []AuditEntry {
 
 // load reads and decodes a job. Returns sql.ErrNoRows when absent.
 func (s *SQLite) load(id string) (Job, error) {
+	job, _, err := s.loadRaw(id)
+	return job, err
+}
+
+func (s *SQLite) loadRaw(id string) (Job, string, error) {
 	var data string
 	if err := s.db.QueryRow(`SELECT data FROM jobs WHERE id = ?`, id).Scan(&data); err != nil {
-		return Job{}, err
+		return Job{}, "", err
 	}
 	var j Job
 	if err := json.Unmarshal([]byte(data), &j); err != nil {
-		return Job{}, err
+		return Job{}, "", err
 	}
-	return j, nil
+	return j, data, nil
 }
 
 func (s *SQLite) insert(job Job) error {
@@ -308,14 +330,44 @@ func (s *SQLite) insert(job Job) error {
 	return err
 }
 
-func (s *SQLite) update(job Job) error {
+// change retries a compare-and-swap update if another server process changed
+// the same SQLite row. This preserves claim ownership and terminal state even
+// when multiple Gate processes share one database file.
+func (s *SQLite) change(id string, mutate func(*Job, time.Time) error) (Job, error) {
+	for attempt := 0; attempt < 32; attempt++ {
+		job, previous, err := s.loadRaw(id)
+		if err == sql.ErrNoRows {
+			return Job{}, ErrNotFound
+		}
+		if err != nil {
+			return Job{}, err
+		}
+		if err := mutate(&job, s.now()); err != nil {
+			return Job{}, err
+		}
+		updated, err := s.updateIfUnchanged(job, previous)
+		if err != nil {
+			return Job{}, err
+		}
+		if updated {
+			return job, nil
+		}
+	}
+	return Job{}, fmt.Errorf("concurrent job update retry limit exceeded")
+}
+
+func (s *SQLite) updateIfUnchanged(job Job, previous string) (bool, error) {
 	data, err := json.Marshal(job)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = s.db.Exec(
-		`UPDATE jobs SET status = ?, data = ? WHERE id = ?`,
-		job.Status, string(data), job.ID,
+	result, err := s.db.Exec(
+		`UPDATE jobs SET status = ?, data = ? WHERE id = ? AND data = ?`,
+		job.Status, string(data), job.ID, previous,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }

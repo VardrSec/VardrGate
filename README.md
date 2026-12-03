@@ -238,8 +238,11 @@ the action then installs the release named by its tag (or its `version` input),
 verifies the archive against that release's `SHA256SUMS`, runs `vardrgate` with
 `args`, writes stdout to the job summary, and exposes the exit code as
 `steps.<id>.outputs.exit-code`. Set
-`verify-attestation: true` to also check build provenance with
-`gh attestation verify`. There is no implicit "latest": pin a release.
+build provenance with `gh attestation verify` by default, restricted to this
+repository's release workflow and the requested release tag. A legacy release
+without provenance needs an explicit `verify-attestation: "false"` exception;
+other values are rejected.
+There is no implicit "latest": pin a release.
 
 ### Output formats
 
@@ -602,33 +605,42 @@ Environment variables (serve mode):
 | `VARDRGATE_HOST` | `127.0.0.1` | Listening address (an IP or `localhost`). Set `0.0.0.0` or `::` to listen on every interface, with API keys configured. |
 | `PORT` | `8080` | Listening port (1–65535) |
 | `ALLOW_PRIVATE_TARGETS` | `false` | Permit loopback and RFC-1918 targets. Enable only for local lab testing. |
-| `VARDRGATE_API_KEY` | _(unset)_ | Single bearer token for `/tests/execute` and the runner endpoints (`/jobs`, `/runner`, `/audit`); maps to the `default` tenant. Unset disables auth for local dev. |
-| `VARDRGATE_API_KEYS` | _(unset)_ | Per-tenant keys `"tenant-a:key1,tenant-b:key2"` for tenant isolation; takes precedence over `VARDRGATE_API_KEY`. |
+| `VARDRGATE_PRODUCER_KEYS` | _(unset)_ | Producer bearers, for example `"default:producer-key,tenant-b:other-producer"`, for job creation and audit reads. |
+| `VARDRGATE_RUNNER_KEYS` | _(unset)_ | Separate runner bearers, with one or more for every producer tenant, for pending jobs, claims, leases, events, uploads, completion, heartbeat, and direct `/tests/execute` calls. |
 | `VARDRGATE_DB` | _(unset)_ | Path to a SQLite database for a durable job queue (jobs survive restart). Unset uses an in-memory store. |
 
 ## Runner job queue
 
-For continuous, distributed execution, VardrGate exposes a job queue that
-[VardrRunner](https://github.com/VardrSec/VardrRunner) drives: it polls for pending jobs, claims them,
-streams events, uploads results, and marks them done or failed. The endpoint
-shapes match VardrRunner's existing client, so VardrGate is a drop-in backend.
+For continuous, distributed execution, VardrGate exposes a standalone HTTP job
+queue. A runner client polls for pending jobs, claims them, streams events,
+uploads results, and marks them done or failed. VardrRunner's managed workflow
+uses VardrMap's separate queue and launches the Gate binary locally.
 
 | Endpoint | Purpose |
 |---|---|
 | `POST /jobs` | Enqueue a job |
 | `GET /jobs/pending` | Poll queued jobs |
 | `GET /jobs/{id}` | Fetch a job and its result |
-| `POST /jobs/{id}/claim` | Atomically claim (409 if already claimed) |
+| `POST /jobs/{id}/claim` | Atomically claim for the authenticated runner key (409 if already claimed) |
+| `POST /jobs/{id}/lease` | Renew the active claim's 30-minute lease |
 | `PATCH /jobs/{id}` · `POST /jobs/{id}/done` · `/failed` | Completion |
 | `POST /jobs/{id}/events` | Stream a lifecycle event |
 | `POST /jobs/{id}/upload` | Upload the sanitized result JSON |
 | `POST /runner/heartbeat` | Report runner status and capabilities |
 | `GET /audit` | Append-only audit trail of queue actions (`?limit=N`) |
 
-All of these require a bearer token when keys are configured. With
-`VARDRGATE_API_KEYS` each token maps to a tenant, and every operation is scoped to
-that tenant — a caller can only see and act on its own jobs and audit entries;
-cross-tenant access returns 404. Set `VARDRGATE_DB` to a file path for a durable
+When keys are configured, both role-specific sets are required for every tenant.
+The old shared `VARDRGATE_API_KEY` and `VARDRGATE_API_KEYS` settings now fail
+startup; replace each tenant's shared key with distinct producer and runner
+keys. The same bearer cannot appear in both sets. With no keys, only a loopback
+bind enters unauthenticated development mode. Every operation is tenant scoped;
+cross-tenant job access returns 404. Only the runner key that claimed a job can
+renew its lease, stream events, upload a result, or complete it. Renew before
+the lease expires. An expired claim stays claimed and rejects further changes.
+For recovery, inspect the target's effects and the job record, then enqueue a
+fresh job only after deciding that replay is safe. The original remains claimed
+for audit; there is no automatic requeue or forced lease takeover. Set
+`VARDRGATE_DB` to a file path for a durable
 queue (SQLite) whose jobs survive a restart; unset uses an in-memory store.
 PostgreSQL remains a planned driver behind the same `Store` interface; it is not
 implemented in Gate. VardrMap's separate backend uses PostgreSQL.
@@ -641,6 +653,13 @@ queue rather than requiring the standalone Gate HTTP server. Runner retains a ha
 the unresolved case, which Map checks against its claim-time snapshot. Gate's own
 result contract remains `test_case_id`, `executions` and `findings` (an empty array
 when clean).
+
+In managed `--request-guard` runs, Runner also supplies the unresolved case as
+`case_snapshot_json`. Gate checks its hash against the plan and checks that the
+literal job matches it except for resolved credential references. This binds
+Runner's local plan and job files to one case; Gate does not independently
+retrieve or authenticate Map's reviewed snapshot. Map and Runner must enforce
+that separate approval boundary.
 
 Map's separate assessment is conclusive, partial or inconclusive; an exit-0 command
 or zero candidates alone does not prove a secure API. The shared API playbooks are

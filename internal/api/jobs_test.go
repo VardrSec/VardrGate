@@ -25,7 +25,12 @@ func newJobHandler(apiKey string) (*Handler, store.Store) {
 func newJobHandlerKeys(keys map[string]string) (*Handler, store.Store) {
 	st := store.NewMemory()
 	eng := engine.New(&stubExecutor{responses: map[string]int{}})
-	h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), eng, st, keys)
+	credentials := map[string]Credential{}
+	for key, tenant := range keys {
+		credentials[key] = Credential{Tenant: tenant, Role: RoleProducer}
+		credentials[key+"-runner"] = Credential{Tenant: tenant, Role: RoleRunner}
+	}
+	h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), eng, st, credentials)
 	return h, st
 }
 
@@ -188,8 +193,8 @@ func TestAuth_RequiredWhenKeySet(t *testing.T) {
 	if rr := do(h, http.MethodGet, "/jobs/pending", "wrong", ""); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong token: expected 401, got %d", rr.Code)
 	}
-	// Correct token → 200.
-	if rr := do(h, http.MethodGet, "/jobs/pending", "s3cr3t", ""); rr.Code != http.StatusOK {
+	// Correct runner token → 200.
+	if rr := do(h, http.MethodGet, "/jobs/pending", "s3cr3t-runner", ""); rr.Code != http.StatusOK {
 		t.Fatalf("correct token: expected 200, got %d", rr.Code)
 	}
 }
@@ -202,9 +207,91 @@ func TestAuth_OpenEndpointsUnaffectedByKey(t *testing.T) {
 	}
 }
 
+func TestCallerWithoutProtectedContextFailsClosed(t *testing.T) {
+	h, _ := newJobHandler("")
+	if caller := h.caller(httptest.NewRequest(http.MethodGet, "/health", nil)); caller.Tenant != "" || caller.Role != "" || caller.ID != "" {
+		t.Fatalf("missing authenticated context gained a principal: %+v", caller)
+	}
+}
+
+func TestConfiguredDevelopmentRoleCannotBypassQueueRoles(t *testing.T) {
+	st := store.NewMemory()
+	h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), engine.New(&stubExecutor{}), st, map[string]Credential{
+		"dev-token": {Tenant: "default", Role: roleDev},
+	})
+	if rr := do(h, http.MethodPost, "/jobs", "dev-token", `{"tool_type":"x"}`); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("configured development role bypassed auth: %d", rr.Code)
+	}
+}
+
+func TestQueueRolesAndClaimantBoundMutations(t *testing.T) {
+	st := store.NewMemory()
+	eng := engine.New(&stubExecutor{responses: map[string]int{}})
+	h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), eng, st, map[string]Credential{
+		"producer": {Tenant: "same-tenant", Role: RoleProducer},
+		"runner-a": {Tenant: "same-tenant", Role: RoleRunner},
+		"runner-b": {Tenant: "same-tenant", Role: RoleRunner},
+	})
+	job := createJob(t, h, "producer")
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/tests/execute", validTestCaseJSON()},
+		{http.MethodGet, "/jobs/pending", ""},
+		{http.MethodPost, "/jobs/" + job.ID + "/claim", ""},
+		{http.MethodPost, "/jobs/" + job.ID + "/lease", ""},
+		{http.MethodPost, "/jobs/" + job.ID + "/events", `{"kind":"running"}`},
+		{http.MethodPost, "/jobs/" + job.ID + "/upload", `{}`},
+		{http.MethodPost, "/jobs/" + job.ID + "/done", ""},
+		{http.MethodPost, "/runner/heartbeat", `{"hostname":"box"}`},
+	} {
+		if rr := do(h, tc.method, tc.path, "producer", tc.body); rr.Code != http.StatusForbidden {
+			t.Errorf("producer %s %s = %d, want 403", tc.method, tc.path, rr.Code)
+		}
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/jobs", `{"tool_type":"vardrgate_api_test"}`},
+		{http.MethodGet, "/audit", ""},
+	} {
+		if rr := do(h, tc.method, tc.path, "runner-a", tc.body); rr.Code != http.StatusForbidden {
+			t.Errorf("runner %s %s = %d, want 403", tc.method, tc.path, rr.Code)
+		}
+	}
+	claimed := do(h, http.MethodPost, "/jobs/"+job.ID+"/claim", "runner-a", "")
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("owner claim = %d: %s", claimed.Code, claimed.Body.String())
+	}
+	stored, _ := st.Get(job.ID)
+	if stored.ClaimedBy == "runner-a" || len(stored.ClaimedBy) != 64 || stored.LeaseUntil.IsZero() {
+		t.Fatalf("claim lacks fingerprint or lease: %+v", stored)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/jobs/" + job.ID + "/lease", ""},
+		{http.MethodPost, "/jobs/" + job.ID + "/events", `{"kind":"running"}`},
+		{http.MethodPost, "/jobs/" + job.ID + "/upload", `{}`},
+		{http.MethodPatch, "/jobs/" + job.ID, `{"status":"done"}`},
+		{http.MethodPost, "/jobs/" + job.ID + "/done", ""},
+		{http.MethodPost, "/jobs/" + job.ID + "/failed", `{}`},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer runner-b")
+		r.Header.Set("User-Agent", "runner-a") // Untrusted header must not change ownership.
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, r)
+		if rr.Code != http.StatusForbidden {
+			t.Errorf("second runner %s %s = %d, want 403", tc.method, tc.path, rr.Code)
+		}
+	}
+	if rr := do(h, http.MethodPost, "/jobs/"+job.ID+"/lease", "runner-a", ""); rr.Code != http.StatusOK {
+		t.Fatalf("owner lease renewal = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := do(h, http.MethodPost, "/jobs/"+job.ID+"/done", "runner-a", ""); rr.Code != http.StatusOK {
+		t.Fatalf("owner completion = %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestJobs_UploadMultipart(t *testing.T) {
 	h, _ := newJobHandler("")
 	job := createJob(t, h, "")
+	do(h, http.MethodPost, "/jobs/"+job.ID+"/claim", "", "")
 
 	var buf bytes.Buffer
 	boundary := "BOUND"
@@ -306,7 +393,7 @@ func TestTenantIsolation_JobsAndAudit(t *testing.T) {
 	}
 
 	// tenant-b must not see it in pending.
-	rr = do(h, http.MethodGet, "/jobs/pending", "key-b", "")
+	rr = do(h, http.MethodGet, "/jobs/pending", "key-b-runner", "")
 	var pending struct {
 		Jobs []store.Job `json:"jobs"`
 	}
@@ -316,7 +403,7 @@ func TestTenantIsolation_JobsAndAudit(t *testing.T) {
 	}
 
 	// tenant-a does see it.
-	rr = do(h, http.MethodGet, "/jobs/pending", "key-a", "")
+	rr = do(h, http.MethodGet, "/jobs/pending", "key-a-runner", "")
 	json.NewDecoder(rr.Body).Decode(&pending)
 	if len(pending.Jobs) != 1 {
 		t.Errorf("tenant-a saw %d jobs; expected 1", len(pending.Jobs))
@@ -326,15 +413,15 @@ func TestTenantIsolation_JobsAndAudit(t *testing.T) {
 	// (existence is never revealed across tenants).
 	for _, tc := range []struct {
 		method, path string
-		body         string
+		body, auth   string
 	}{
-		{http.MethodGet, "/jobs/" + job.ID, ""},
-		{http.MethodPost, "/jobs/" + job.ID + "/claim", ""},
-		{http.MethodPost, "/jobs/" + job.ID + "/done", ""},
-		{http.MethodPost, "/jobs/" + job.ID + "/events", `{"kind":"running"}`},
-		{http.MethodPost, "/jobs/" + job.ID + "/upload", `{"findings":[]}`},
+		{http.MethodGet, "/jobs/" + job.ID, "", "key-b"},
+		{http.MethodPost, "/jobs/" + job.ID + "/claim", "", "key-b-runner"},
+		{http.MethodPost, "/jobs/" + job.ID + "/done", "", "key-b-runner"},
+		{http.MethodPost, "/jobs/" + job.ID + "/events", `{"kind":"running"}`, "key-b-runner"},
+		{http.MethodPost, "/jobs/" + job.ID + "/upload", `{"findings":[]}`, "key-b-runner"},
 	} {
-		rr := do(h, tc.method, tc.path, "key-b", tc.body)
+		rr := do(h, tc.method, tc.path, tc.auth, tc.body)
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("%s %s as tenant-b: expected 404, got %d", tc.method, tc.path, rr.Code)
 		}
@@ -371,7 +458,7 @@ func TestTenantIsolation_OwnerCanClaim(t *testing.T) {
 		`{"tool_type":"vardrgate_api_test","program_id":"p","config":{"test_case":{"id":"x"}}}`)
 	var job store.Job
 	json.NewDecoder(rr.Body).Decode(&job)
-	if rr := do(h, http.MethodPost, "/jobs/"+job.ID+"/claim", "key-a", ""); rr.Code != http.StatusOK {
+	if rr := do(h, http.MethodPost, "/jobs/"+job.ID+"/claim", "key-a-runner", ""); rr.Code != http.StatusOK {
 		t.Fatalf("owner claim: expected 200, got %d", rr.Code)
 	}
 }
@@ -385,7 +472,10 @@ func TestTestsExecute_RequiresAKeyWhenKeysAreConfigured(t *testing.T) {
 			t.Errorf("auth %q: got %d, want 401", auth, rr.Code)
 		}
 	}
-	if rr := do(h, http.MethodPost, "/tests/execute", "secret-key", validTestCaseJSON()); rr.Code == http.StatusUnauthorized {
+	if rr := do(h, http.MethodPost, "/tests/execute", "secret-key", validTestCaseJSON()); rr.Code != http.StatusForbidden {
+		t.Errorf("producer key could execute a case: %s", rr.Body.String())
+	}
+	if rr := do(h, http.MethodPost, "/tests/execute", "secret-key-runner", validTestCaseJSON()); rr.Code == http.StatusUnauthorized || rr.Code == http.StatusForbidden {
 		t.Errorf("a valid key was refused: %s", rr.Body.String())
 	}
 }

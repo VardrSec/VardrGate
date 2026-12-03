@@ -73,7 +73,7 @@ func (h *Handler) handleClaimJob(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireOwned(w, r, r.PathValue("id")); !ok {
 		return
 	}
-	runner := r.Header.Get("User-Agent")
+	runner := h.caller(r).ID
 	job, err := h.store.Claim(r.PathValue("id"), runner)
 	switch err {
 	case nil:
@@ -86,6 +86,19 @@ func (h *Handler) handleClaimJob(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.writeError(w, codeValidationFailed, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+// handleRenewLease extends an active claim for its original authenticated runner.
+func (h *Handler) handleRenewLease(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireOwned(w, r, r.PathValue("id")); !ok {
+		return
+	}
+	job, err := h.store.Renew(r.PathValue("id"), h.caller(r).ID)
+	if err != nil {
+		h.writeMutationError(w, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, job)
 }
 
 // requireOwned fetches a job and confirms it belongs to the caller's tenant.
@@ -142,16 +155,29 @@ func (h *Handler) handleFailedJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request, id, status, errMsg string) {
-	err := h.store.Complete(id, status, errMsg)
+	err := h.store.Complete(id, h.caller(r).ID, status, errMsg)
 	switch err {
 	case nil:
 		job, _ := h.store.Get(id)
 		h.audit(r, "job_completed", id, status)
 		h.writeJSON(w, http.StatusOK, job)
-	case store.ErrNotFound:
-		h.writeError(w, codeNotFound, "job not found", http.StatusNotFound)
 	case store.ErrInvalidStatus:
 		h.writeError(w, codeValidationFailed, "status must be done or failed", http.StatusUnprocessableEntity)
+	default:
+		h.writeMutationError(w, err)
+	}
+}
+
+func (h *Handler) writeMutationError(w http.ResponseWriter, err error) {
+	switch err {
+	case store.ErrNotFound:
+		h.writeError(w, codeNotFound, "job not found", http.StatusNotFound)
+	case store.ErrClaimMismatch:
+		h.writeError(w, codeForbidden, "job claimed by another runner", http.StatusForbidden)
+	case store.ErrLeaseExpired:
+		h.writeError(w, codeConflict, "job claim lease expired; operator review required", http.StatusConflict)
+	case store.ErrInvalidState:
+		h.writeError(w, codeConflict, "job is not active", http.StatusConflict)
 	default:
 		h.writeError(w, codeValidationFailed, err.Error(), http.StatusInternalServerError)
 	}
@@ -173,8 +199,8 @@ func (h *Handler) handleJobEvent(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireOwned(w, r, r.PathValue("id")); !ok {
 		return
 	}
-	if err := h.store.AppendEvent(r.PathValue("id"), store.Event{Kind: req.Kind, Text: req.Text}); err != nil {
-		h.writeError(w, codeNotFound, "job not found", http.StatusNotFound)
+	if err := h.store.AppendEvent(r.PathValue("id"), h.caller(r).ID, store.Event{Kind: req.Kind, Text: req.Text}); err != nil {
+		h.writeMutationError(w, err)
 		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -219,8 +245,8 @@ func (h *Handler) handleJobUpload(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, codeInvalidJSON, "result must be valid JSON", http.StatusBadRequest)
 		return
 	}
-	if err := h.store.SetResult(id, result); err != nil {
-		h.writeError(w, codeNotFound, "job not found", http.StatusNotFound)
+	if err := h.store.SetResult(id, h.caller(r).ID, result); err != nil {
+		h.writeMutationError(w, err)
 		return
 	}
 	h.audit(r, "job_result_uploaded", id, "")
@@ -283,7 +309,7 @@ func (h *Handler) audit(r *http.Request, action, jobID, detail string) {
 		Tenant: h.tenant(r),
 		Action: action,
 		JobID:  jobID,
-		Actor:  r.Header.Get("User-Agent"),
+		Actor:  h.caller(r).ID,
 		Detail: detail,
 	})
 }

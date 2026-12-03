@@ -226,6 +226,9 @@ Flags:
 			if err != nil {
 				return err
 			}
+			if err := requestguard.VerifyCase(env.Config.CaseSnapshotJSON, env.RawTestCase, projection.CaseHash); err != nil {
+				return errors.New("request projection case mismatch")
+			}
 			binary, err := os.Executable()
 			if err != nil || projection.CheckBinary(binary) != nil {
 				return errors.New("request projection tool mismatch")

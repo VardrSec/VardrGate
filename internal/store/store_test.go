@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // stores returns the Store implementations every conformance test runs against,
@@ -81,12 +82,75 @@ func TestClaim_NotFound(t *testing.T) {
 	}
 }
 
+func setStoreClock(m Store, now *time.Time) {
+	switch s := m.(type) {
+	case *Memory:
+		s.now = func() time.Time { return *now }
+	case *SQLite:
+		s.now = func() time.Time { return *now }
+	}
+}
+
+func TestClaimLease_RequiresOriginalRunnerAndActiveLease(t *testing.T) {
+	for name, m := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			setStoreClock(m, &now)
+			j, _ := m.Create(Job{ProgramID: "p"})
+			if _, err := m.Renew(j.ID, "runner-a"); err != ErrInvalidState {
+				t.Fatalf("unclaimed renewal: %v", err)
+			}
+			claimed, err := m.Claim(j.ID, "runner-a")
+			if err != nil || claimed.ClaimedBy != "runner-a" || !claimed.LeaseUntil.Equal(now.Add(ClaimLeaseDuration)) {
+				t.Fatalf("claim with lease: %+v, %v", claimed, err)
+			}
+			if _, err := m.Renew(j.ID, "runner-b"); err != ErrClaimMismatch {
+				t.Fatalf("other runner renewal: %v", err)
+			}
+			if err := m.AppendEvent(j.ID, "runner-b", Event{Kind: "running"}); err != ErrClaimMismatch {
+				t.Fatalf("other runner event: %v", err)
+			}
+			if err := m.SetResult(j.ID, "runner-b", json.RawMessage(`{}`)); err != ErrClaimMismatch {
+				t.Fatalf("other runner result: %v", err)
+			}
+			if err := m.Complete(j.ID, "runner-b", StatusDone, ""); err != ErrClaimMismatch {
+				t.Fatalf("other runner completion: %v", err)
+			}
+			now = now.Add(ClaimLeaseDuration - time.Minute)
+			renewed, err := m.Renew(j.ID, "runner-a")
+			if err != nil || !renewed.LeaseUntil.Equal(now.Add(ClaimLeaseDuration)) {
+				t.Fatalf("owner renewal: %+v, %v", renewed, err)
+			}
+			now = renewed.LeaseUntil
+			if _, err := m.Renew(j.ID, "runner-a"); err != ErrLeaseExpired {
+				t.Fatalf("expired renewal: %v", err)
+			}
+			if err := m.AppendEvent(j.ID, "runner-a", Event{Kind: "running"}); err != ErrLeaseExpired {
+				t.Fatalf("expired event: %v", err)
+			}
+			if err := m.SetResult(j.ID, "runner-a", json.RawMessage(`{}`)); err != ErrLeaseExpired {
+				t.Fatalf("expired result: %v", err)
+			}
+			if err := m.Complete(j.ID, "runner-a", StatusDone, ""); err != ErrLeaseExpired {
+				t.Fatalf("expired completion: %v", err)
+			}
+			if _, err := m.Claim(j.ID, "runner-b"); err != ErrAlreadyClaimed {
+				t.Fatalf("expired claim must not replay: %v", err)
+			}
+			got, _ := m.Get(j.ID)
+			if got.Status != StatusClaimed || got.ClaimedBy != "runner-a" || len(got.Events) != 0 || len(got.Result) != 0 {
+				t.Fatalf("rejected mutations changed job: %+v", got)
+			}
+		})
+	}
+}
+
 func TestAppendEvent_RunningAdvancesStatus(t *testing.T) {
 	for name, m := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			j, _ := m.Create(Job{ProgramID: "p"})
 			_, _ = m.Claim(j.ID, "r1")
-			if err := m.AppendEvent(j.ID, Event{Kind: "running", Text: "go"}); err != nil {
+			if err := m.AppendEvent(j.ID, "r1", Event{Kind: "running", Text: "go"}); err != nil {
 				t.Fatalf("append: %v", err)
 			}
 			got, _ := m.Get(j.ID)
@@ -105,10 +169,10 @@ func TestSetResultAndComplete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			j, _ := m.Create(Job{ProgramID: "p"})
 			_, _ = m.Claim(j.ID, "r1")
-			if err := m.SetResult(j.ID, json.RawMessage(`{"findings":[]}`)); err != nil {
+			if err := m.SetResult(j.ID, "r1", json.RawMessage(`{"findings":[]}`)); err != nil {
 				t.Fatalf("set result: %v", err)
 			}
-			if err := m.Complete(j.ID, StatusDone, ""); err != nil {
+			if err := m.Complete(j.ID, "r1", StatusDone, ""); err != nil {
 				t.Fatalf("complete: %v", err)
 			}
 			got, _ := m.Get(j.ID)
@@ -126,7 +190,7 @@ func TestComplete_RejectsInvalidStatus(t *testing.T) {
 	for name, m := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			j, _ := m.Create(Job{ProgramID: "p"})
-			if err := m.Complete(j.ID, "banana", ""); err != ErrInvalidStatus {
+			if err := m.Complete(j.ID, "r1", "banana", ""); err != ErrInvalidStatus {
 				t.Fatalf("expected ErrInvalidStatus, got %v", err)
 			}
 		})
@@ -137,7 +201,8 @@ func TestComplete_Failed_CarriesError(t *testing.T) {
 	for name, m := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			j, _ := m.Create(Job{ProgramID: "p"})
-			if err := m.Complete(j.ID, StatusFailed, "boom"); err != nil {
+			_, _ = m.Claim(j.ID, "r1")
+			if err := m.Complete(j.ID, "r1", StatusFailed, "boom"); err != nil {
 				t.Fatalf("complete: %v", err)
 			}
 			got, _ := m.Get(j.ID)
@@ -227,7 +292,8 @@ func TestSQLite_SurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if err := first.AppendEvent(job.ID, Event{Kind: "started"}); err != nil {
+	_, _ = first.Claim(job.ID, "r1")
+	if err := first.AppendEvent(job.ID, "r1", Event{Kind: "started"}); err != nil {
 		t.Fatalf("event: %v", err)
 	}
 	first.Close()
@@ -244,5 +310,74 @@ func TestSQLite_SurvivesReopen(t *testing.T) {
 	}
 	if got.ID != job.ID || got.ToolType != "vardrgate_api_test" || len(got.Events) != 1 {
 		t.Errorf("job not fully persisted: %+v", got)
+	}
+}
+
+func TestSQLite_ClaimAtomicAcrossConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.db")
+	first, err := NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	job, err := first.Create(Job{ProgramID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, contender := range []struct {
+		store  *SQLite
+		runner string
+	}{{first, "runner-a"}, {second, "runner-b"}} {
+		go func(s *SQLite, runner string) {
+			<-start
+			_, err := s.Claim(job.ID, runner)
+			results <- err
+		}(contender.store, contender.runner)
+	}
+	close(start)
+	successes, conflicts := 0, 0
+	for range 2 {
+		switch err := <-results; err {
+		case nil:
+			successes++
+		case ErrAlreadyClaimed:
+			conflicts++
+		default:
+			t.Fatalf("unexpected concurrent claim error: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("claim results: %d success, %d conflict", successes, conflicts)
+	}
+	stored, ok := first.Get(job.ID)
+	if !ok || (stored.ClaimedBy != "runner-a" && stored.ClaimedBy != "runner-b") {
+		t.Fatalf("invalid persisted claim: %+v", stored)
+	}
+	start = make(chan struct{})
+	for _, contender := range []struct {
+		store *SQLite
+		kind  string
+	}{{first, "one"}, {second, "two"}} {
+		go func(s *SQLite, kind string) {
+			<-start
+			results <- s.AppendEvent(job.ID, stored.ClaimedBy, Event{Kind: kind})
+		}(contender.store, contender.kind)
+	}
+	close(start)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatalf("concurrent owner event: %v", err)
+		}
+	}
+	stored, _ = first.Get(job.ID)
+	if len(stored.Events) != 2 {
+		t.Fatalf("cross-connection updates lost an event: %+v", stored.Events)
 	}
 }

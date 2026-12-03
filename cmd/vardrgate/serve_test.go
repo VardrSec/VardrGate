@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/VardrSec/vardrgate/internal/api"
 )
 
 func TestResolvePort(t *testing.T) {
@@ -101,38 +103,33 @@ func TestResolveAllowPrivateTargets(t *testing.T) {
 	}
 }
 
-func TestResolveAPIKeys_MultiTenantTakesPrecedence(t *testing.T) {
-	t.Setenv("VARDRGATE_API_KEYS", "tenant-a:key1, tenant-b:key2")
-	t.Setenv("VARDRGATE_API_KEY", "single")
-
-	keys, err := resolveAPIKeys()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if keys["key1"] != "tenant-a" || keys["key2"] != "tenant-b" {
-		t.Error("per-tenant keys mapped incorrectly")
-	}
-	if _, ok := keys["single"]; ok {
-		t.Error("VARDRGATE_API_KEY must be ignored when VARDRGATE_API_KEYS is set")
-	}
-}
-
-func TestResolveAPIKeys_SingleKeyMapsToDefaultTenant(t *testing.T) {
+func TestResolveAPIKeys_SeparateRoles(t *testing.T) {
 	t.Setenv("VARDRGATE_API_KEYS", "")
-	t.Setenv("VARDRGATE_API_KEY", "solo")
+	t.Setenv("VARDRGATE_API_KEY", "")
+	t.Setenv("VARDRGATE_PRODUCER_KEYS", "tenant-a:producer-a,tenant-b:producer-b")
+	t.Setenv("VARDRGATE_RUNNER_KEYS", "tenant-a:runner-a,tenant-b:runner-b")
 
 	keys, err := resolveAPIKeys()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keys["solo"] != "default" {
-		t.Error("single key must map to default tenant")
+	for key, want := range map[string]api.Credential{
+		"producer-a": {Tenant: "tenant-a", Role: api.RoleProducer},
+		"producer-b": {Tenant: "tenant-b", Role: api.RoleProducer},
+		"runner-a":   {Tenant: "tenant-a", Role: api.RoleRunner},
+		"runner-b":   {Tenant: "tenant-b", Role: api.RoleRunner},
+	} {
+		if keys[key] != want {
+			t.Errorf("key %q mapped to %+v, want %+v", key, keys[key], want)
+		}
 	}
 }
 
 func TestResolveAPIKeys_UnsetIsEmpty(t *testing.T) {
 	t.Setenv("VARDRGATE_API_KEYS", "")
 	t.Setenv("VARDRGATE_API_KEY", "")
+	t.Setenv("VARDRGATE_PRODUCER_KEYS", "")
+	t.Setenv("VARDRGATE_RUNNER_KEYS", "")
 
 	// An empty map is dev mode. It must be empty rather than partially
 	// populated, because a stray entry would silently enforce auth.
@@ -141,20 +138,26 @@ func TestResolveAPIKeys_UnsetIsEmpty(t *testing.T) {
 	}
 }
 
-func TestResolveAPIKeys_RejectsMalformedPairs(t *testing.T) {
-	t.Setenv("VARDRGATE_API_KEY", "fallback")
-	for name, multi := range map[string]string{
-		"missing separator": "broken",
-		"missing tenant":    " :value",
-		"missing key":       "tenant: ",
-		"whitespace list":   "   ",
-		"trailing comma":    "tenant:key,",
-		"mixed list":        "a:first,broken,b:last",
+func TestResolveAPIKeys_RejectsSharedAndMalformed(t *testing.T) {
+	for name, tt := range map[string]struct{ legacy, producer, runner string }{
+		"legacy single":              {legacy: "solo"},
+		"missing runner":             {producer: "a:p"},
+		"missing producer":           {runner: "a:r"},
+		"missing separator":          {producer: "broken", runner: "a:r"},
+		"missing tenant":             {producer: " :value", runner: "a:r"},
+		"missing key":                {producer: "a: ", runner: "a:r"},
+		"trailing comma":             {producer: "a:p,", runner: "a:r"},
+		"cross role shared bearer":   {producer: "a:shared", runner: "a:shared"},
+		"cross tenant shared bearer": {producer: "a:shared", runner: "b:shared"},
+		"tenant lacks runner":        {producer: "a:p,b:p2", runner: "a:r"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("VARDRGATE_API_KEYS", multi)
+			t.Setenv("VARDRGATE_API_KEY", tt.legacy)
+			t.Setenv("VARDRGATE_API_KEYS", "")
+			t.Setenv("VARDRGATE_PRODUCER_KEYS", tt.producer)
+			t.Setenv("VARDRGATE_RUNNER_KEYS", tt.runner)
 			if keys, err := resolveAPIKeys(); err == nil || len(keys) != 0 {
-				t.Error("malformed list must return an error and no usable keys")
+				t.Error("shared or malformed configuration must return an error and no usable keys")
 			}
 		})
 	}
@@ -170,29 +173,30 @@ func TestServeAPIKeyStartup(t *testing.T) {
 	// proves startup accepted the configuration without needing a live port.
 	db := t.TempDir()
 	const storeError = "failed to open job store"
-	const malformed = "invalid VARDRGATE_API_KEYS"
+	const malformed = "invalid API key configuration"
 	const required = "non-loopback bind requires"
-	for _, tt := range []struct{ name, host, multi, single, want string }{
-		{"malformed on loopback", "localhost", "secret-broken", "", malformed},
-		{"mixed with fallback", "0.0.0.0", "a:secret-valid,secret-broken", "secret-single", malformed},
-		{"key shared by tenants", "localhost", "a:secret-shared,b:secret-shared", "secret-single", "API key is assigned to multiple tenants"},
-		{"key repeated for one tenant", "localhost", "a:secret-shared,a:secret-shared", "", storeError},
-		{"default loopback", "", "", "", storeError},
-		{"IPv4 loopback", "127.0.0.2", "", "", storeError},
-		{"IPv6 loopback", "::1", "", "", storeError},
-		{"localhost", "localhost", "", "", storeError},
-		{"IPv4 wildcard", "0.0.0.0", "", "", required},
-		{"IPv6 wildcard", "::", "", "", required},
-		{"specific non-loopback", "192.0.2.1", "", "", required},
-		{"single key", "0.0.0.0", "", "secret-single", storeError},
-		{"multi-tenant keys", "::", "a:secret-first,b:secret-second", "secret-single", storeError},
+	for _, tt := range []struct{ name, host, producer, runner, legacy, want string }{
+		{"malformed on loopback", "localhost", "secret-broken", "a:secret-runner", "", malformed},
+		{"legacy shared key", "localhost", "", "", "secret-single", malformed},
+		{"cross role shared key", "localhost", "a:secret-shared", "a:secret-shared", "", "a bearer key may be assigned"},
+		{"default loopback", "", "", "", "", storeError},
+		{"IPv4 loopback", "127.0.0.2", "", "", "", storeError},
+		{"IPv6 loopback", "::1", "", "", "", storeError},
+		{"localhost", "localhost", "", "", "", storeError},
+		{"IPv4 wildcard", "0.0.0.0", "", "", "", required},
+		{"IPv6 wildcard", "::", "", "", "", required},
+		{"specific non-loopback", "192.0.2.1", "", "", "", required},
+		{"separate role keys", "0.0.0.0", "default:secret-producer", "default:secret-runner", "", storeError},
+		{"multi-tenant keys", "::", "a:secret-pa,b:secret-pb", "a:secret-ra,b:secret-rb", "", storeError},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("PORT", "")
 			t.Setenv("ALLOW_PRIVATE_TARGETS", "")
 			t.Setenv("VARDRGATE_HOST", tt.host)
-			t.Setenv("VARDRGATE_API_KEYS", tt.multi)
-			t.Setenv("VARDRGATE_API_KEY", tt.single)
+			t.Setenv("VARDRGATE_API_KEYS", "")
+			t.Setenv("VARDRGATE_API_KEY", tt.legacy)
+			t.Setenv("VARDRGATE_PRODUCER_KEYS", tt.producer)
+			t.Setenv("VARDRGATE_RUNNER_KEYS", tt.runner)
 			t.Setenv("VARDRGATE_DB", db)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -214,7 +218,7 @@ func TestServeAPIKeyStartup(t *testing.T) {
 }
 
 func TestDistinctTenants(t *testing.T) {
-	keys := map[string]string{"k1": "tenant-a", "k2": "tenant-a", "k3": "tenant-b"}
+	keys := map[string]api.Credential{"k1": {Tenant: "tenant-a"}, "k2": {Tenant: "tenant-a"}, "k3": {Tenant: "tenant-b"}}
 	if got := distinctTenants(keys); len(got) != 2 {
 		t.Errorf("distinctTenants() = %v, want 2 entries", got)
 	}

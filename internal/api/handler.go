@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,6 +29,7 @@ const (
 	codeTrailingContent  = "trailing_content"
 	codeValidationFailed = "validation_failed"
 	codeUnauthorized     = "unauthorized"
+	codeForbidden        = "forbidden"
 	codeNotFound         = "not_found"
 	codeConflict         = "conflict"
 )
@@ -37,7 +40,26 @@ const defaultTenant = "default"
 
 type ctxKey int
 
-const tenantCtxKey ctxKey = 0
+const principalCtxKey ctxKey = 0
+
+type Role string
+
+const (
+	RoleProducer Role = "producer"
+	RoleRunner   Role = "runner"
+	roleDev      Role = "development"
+)
+
+// Credential assigns one bearer token to one tenant and one queue role.
+type Credential struct {
+	Tenant string
+	Role   Role
+}
+
+type principal struct {
+	Credential
+	ID string // Stable token fingerprint; the bearer token is never stored in a job.
+}
 
 // Handler owns the ServeMux and all route registrations.
 type Handler struct {
@@ -45,84 +67,97 @@ type Handler struct {
 	mux    *http.ServeMux
 	engine *engine.Engine
 	store  store.Store
-	// keys maps a bearer token to the tenant it authenticates. An empty/nil map
-	// disables auth (dev only); every caller is then the default tenant.
-	keys map[string]string
+	// credentials map each token to exactly one tenant and queue role. Empty
+	// disables auth for loopback development only.
+	credentials map[string]Credential
 }
 
 // New wires routes and returns a ready-to-serve Handler.
 //
-// st backs the runner job queue. keys maps each accepted bearer token to a
-// tenant; a token is required on /tests/execute and the /jobs, /runner, and
-// /audit endpoints, and scopes the caller to that tenant's jobs. /health is
-// always open. An empty keys map disables auth (dev only) — main logs a warning
-// in that case.
-func New(log *slog.Logger, eng *engine.Engine, st store.Store, keys map[string]string) *Handler {
-	h := &Handler{log: log, mux: http.NewServeMux(), engine: eng, store: st, keys: keys}
+// st backs the queue. Configured tokens carry either producer or runner role;
+// an empty map is reserved for local development. /health is always open.
+func New(log *slog.Logger, eng *engine.Engine, st store.Store, credentials map[string]Credential) *Handler {
+	h := &Handler{log: log, mux: http.NewServeMux(), engine: eng, store: st, credentials: credentials}
 
 	h.mux.HandleFunc("/health", h.handleHealth)
 	// The executor sends requests with caller-supplied credentials to any public
 	// target, so it is protected like the queue whenever keys are configured.
-	h.mux.HandleFunc("/tests/execute", h.protected(h.handleTestsExecute))
+	h.mux.HandleFunc("/tests/execute", h.protected(h.handleTestsExecute, RoleRunner))
 
 	// Runner job queue (Bearer-protected). Method+path patterns require Go 1.22+.
-	h.mux.HandleFunc("POST /jobs", h.protected(h.handleCreateJob))
-	h.mux.HandleFunc("GET /jobs/pending", h.protected(h.handlePendingJobs))
-	h.mux.HandleFunc("GET /jobs/{id}", h.protected(h.handleGetJob))
-	h.mux.HandleFunc("POST /jobs/{id}/claim", h.protected(h.handleClaimJob))
-	h.mux.HandleFunc("PATCH /jobs/{id}", h.protected(h.handleCompleteJob))
-	h.mux.HandleFunc("POST /jobs/{id}/done", h.protected(h.handleDoneJob))
-	h.mux.HandleFunc("POST /jobs/{id}/failed", h.protected(h.handleFailedJob))
-	h.mux.HandleFunc("POST /jobs/{id}/events", h.protected(h.handleJobEvent))
-	h.mux.HandleFunc("POST /jobs/{id}/upload", h.protected(h.handleJobUpload))
-	h.mux.HandleFunc("POST /runner/heartbeat", h.protected(h.handleHeartbeat))
-	h.mux.HandleFunc("GET /audit", h.protected(h.handleAuditLog))
+	h.mux.HandleFunc("POST /jobs", h.protected(h.handleCreateJob, RoleProducer))
+	h.mux.HandleFunc("GET /jobs/pending", h.protected(h.handlePendingJobs, RoleRunner))
+	h.mux.HandleFunc("GET /jobs/{id}", h.protected(h.handleGetJob, RoleProducer, RoleRunner))
+	h.mux.HandleFunc("POST /jobs/{id}/claim", h.protected(h.handleClaimJob, RoleRunner))
+	h.mux.HandleFunc("POST /jobs/{id}/lease", h.protected(h.handleRenewLease, RoleRunner))
+	h.mux.HandleFunc("PATCH /jobs/{id}", h.protected(h.handleCompleteJob, RoleRunner))
+	h.mux.HandleFunc("POST /jobs/{id}/done", h.protected(h.handleDoneJob, RoleRunner))
+	h.mux.HandleFunc("POST /jobs/{id}/failed", h.protected(h.handleFailedJob, RoleRunner))
+	h.mux.HandleFunc("POST /jobs/{id}/events", h.protected(h.handleJobEvent, RoleRunner))
+	h.mux.HandleFunc("POST /jobs/{id}/upload", h.protected(h.handleJobUpload, RoleRunner))
+	h.mux.HandleFunc("POST /runner/heartbeat", h.protected(h.handleHeartbeat, RoleRunner))
+	h.mux.HandleFunc("GET /audit", h.protected(h.handleAuditLog, RoleProducer))
 
 	return h
 }
 
-// protected rejects a request unless it carries a configured bearer token, and
-// tags it with the resolved tenant. When no keys are configured, requests pass
-// through as the default tenant (dev mode).
-func (h *Handler) protected(next http.HandlerFunc) http.HandlerFunc {
+// protected binds the authenticated tenant, role and stable key identity.
+func (h *Handler) protected(next http.HandlerFunc, roles ...Role) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tenant, ok := h.resolveTenant(r)
+		caller, ok := h.resolvePrincipal(r)
 		if !ok {
 			h.writeError(w, codeUnauthorized, "missing or invalid API key", http.StatusUnauthorized)
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), tenantCtxKey, tenant)))
+		if caller.Role != roleDev {
+			allowed := false
+			for _, role := range roles {
+				allowed = allowed || caller.Role == role
+			}
+			if !allowed {
+				h.writeError(w, codeForbidden, "API key lacks required role", http.StatusForbidden)
+				return
+			}
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), principalCtxKey, caller)))
 	}
 }
 
-// resolveTenant returns the tenant a request authenticates as. The bearer token
-// is compared against every configured key in constant time so a mismatch does
-// not leak which key was closest.
-func (h *Handler) resolveTenant(r *http.Request) (string, bool) {
-	if len(h.keys) == 0 {
-		return defaultTenant, true
+// resolvePrincipal compares every configured bearer in constant time.
+func (h *Handler) resolvePrincipal(r *http.Request) (principal, bool) {
+	if len(h.credentials) == 0 {
+		return principal{Credential: Credential{Tenant: defaultTenant, Role: roleDev}, ID: "development"}, true
 	}
 	const prefix = "Bearer "
 	auth := r.Header.Get("Authorization")
 	if !strings.HasPrefix(auth, prefix) {
-		return "", false
+		return principal{}, false
 	}
 	token := []byte(strings.TrimPrefix(auth, prefix))
-	tenant, matched := "", false
-	for key, t := range h.keys {
+	caller, matched := principal{}, false
+	for key, credential := range h.credentials {
 		if subtle.ConstantTimeCompare(token, []byte(key)) == 1 {
-			tenant, matched = t, true
+			if credential.Tenant == "" || (credential.Role != RoleProducer && credential.Role != RoleRunner) {
+				continue
+			}
+			sum := sha256.Sum256([]byte(key))
+			caller = principal{Credential: credential, ID: hex.EncodeToString(sum[:])}
+			matched = true
 		}
 	}
-	return tenant, matched
+	return caller, matched
+}
+
+func (h *Handler) caller(r *http.Request) principal {
+	if caller, ok := r.Context().Value(principalCtxKey).(principal); ok {
+		return caller
+	}
+	return principal{}
 }
 
 // tenant returns the tenant tagged onto the request by protected.
 func (h *Handler) tenant(r *http.Request) string {
-	if t, ok := r.Context().Value(tenantCtxKey).(string); ok {
-		return t
-	}
-	return defaultTenant
+	return h.caller(r).Tenant
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
