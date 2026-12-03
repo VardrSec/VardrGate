@@ -35,11 +35,11 @@ func serve() {
 	}
 	keys, err := resolveAPIKeys()
 	if err != nil {
-		log.Error("invalid VARDRGATE_API_KEYS", "error", err)
+		log.Error("invalid API key configuration", "error", err)
 		os.Exit(exitUsage)
 	}
 	if len(keys) == 0 && !isLoopback(host) {
-		log.Error("non-loopback bind requires VARDRGATE_API_KEYS or VARDRGATE_API_KEY")
+		log.Error("non-loopback bind requires VARDRGATE_PRODUCER_KEYS and VARDRGATE_RUNNER_KEYS")
 		os.Exit(exitUsage)
 	}
 
@@ -157,40 +157,54 @@ func resolveStore(log *slog.Logger) (store.Store, func(), error) {
 	return sq, func() { sq.Close() }, nil
 }
 
-// resolveAPIKeys builds the bearer-token → tenant map from the environment.
-//
-//	VARDRGATE_API_KEYS="tenant-a:key1,tenant-b:key2"  → per-tenant isolation
-//	VARDRGATE_API_KEY="key"                           → single "default" tenant
-//
-// A nonempty VARDRGATE_API_KEYS takes precedence and every pair must be valid.
-// An empty result disables auth for loopback development.
-func resolveAPIKeys() (map[string]string, error) {
-	keys := map[string]string{}
-	if multi := os.Getenv("VARDRGATE_API_KEYS"); multi != "" {
-		for _, pair := range strings.Split(multi, ",") {
-			pair = strings.TrimSpace(pair)
-			tenant, key, ok := strings.Cut(pair, ":")
+// resolveAPIKeys requires separate producer and runner bearers per tenant.
+// Legacy shared-key variables fail closed; an empty result is loopback dev mode.
+func resolveAPIKeys() (map[string]api.Credential, error) {
+	if os.Getenv("VARDRGATE_API_KEY") != "" || os.Getenv("VARDRGATE_API_KEYS") != "" {
+		return nil, errors.New("shared VARDRGATE_API_KEY(S) is unsupported; configure separate VARDRGATE_PRODUCER_KEYS and VARDRGATE_RUNNER_KEYS")
+	}
+	producer := os.Getenv("VARDRGATE_PRODUCER_KEYS")
+	runner := os.Getenv("VARDRGATE_RUNNER_KEYS")
+	if producer == "" && runner == "" {
+		return map[string]api.Credential{}, nil
+	}
+	if producer == "" || runner == "" {
+		return nil, errors.New("both VARDRGATE_PRODUCER_KEYS and VARDRGATE_RUNNER_KEYS are required")
+	}
+	keys := map[string]api.Credential{}
+	roles := map[string]map[api.Role]bool{}
+	for _, source := range []struct {
+		value string
+		role  api.Role
+	}{{producer, api.RoleProducer}, {runner, api.RoleRunner}} {
+		for _, pair := range strings.Split(source.value, ",") {
+			tenant, key, ok := strings.Cut(strings.TrimSpace(pair), ":")
 			tenant, key = strings.TrimSpace(tenant), strings.TrimSpace(key)
 			if !ok || tenant == "" || key == "" {
-				return nil, errors.New("each entry must contain a nonempty tenant and key separated by ':'")
+				return nil, errors.New("each key entry must contain a nonempty tenant and bearer separated by ':'")
 			}
-			if assignedTenant, exists := keys[key]; exists && assignedTenant != tenant {
-				return nil, errors.New("an API key is assigned to multiple tenants")
+			if _, exists := keys[key]; exists {
+				return nil, errors.New("a bearer key may be assigned to only one tenant and role")
 			}
-			keys[key] = tenant
+			keys[key] = api.Credential{Tenant: tenant, Role: source.role}
+			if roles[tenant] == nil {
+				roles[tenant] = map[api.Role]bool{}
+			}
+			roles[tenant][source.role] = true
 		}
-		return keys, nil
 	}
-	if single := os.Getenv("VARDRGATE_API_KEY"); single != "" {
-		keys[single] = "default"
+	for tenant, pair := range roles {
+		if !pair[api.RoleProducer] || !pair[api.RoleRunner] {
+			return nil, fmt.Errorf("tenant %q needs both producer and runner keys", tenant)
+		}
 	}
 	return keys, nil
 }
 
-func distinctTenants(keys map[string]string) map[string]struct{} {
+func distinctTenants(keys map[string]api.Credential) map[string]struct{} {
 	out := map[string]struct{}{}
-	for _, t := range keys {
-		out[t] = struct{}{}
+	for _, credential := range keys {
+		out[credential.Tenant] = struct{}{}
 	}
 	return out
 }

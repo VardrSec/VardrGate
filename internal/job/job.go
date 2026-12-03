@@ -23,13 +23,18 @@ type Envelope struct {
 	Type      string `json:"type,omitempty"`
 	ProgramID int    `json:"program_id,omitempty"`
 	Config    Config `json:"config"`
+	// RawTestCase preserves resolved credential values for guarded comparison.
+	// Credential.MarshalJSON intentionally omits them, so re-marshaling loses
+	// the information needed to bind the literal job to its reviewed snapshot.
+	RawTestCase json.RawMessage `json:"-"`
 }
 
 // Config carries the test case and execution settings.
 type Config struct {
-	PolicyID  string                      `json:"policy_id,omitempty"`
-	TestCase  model.AuthorizationTestCase `json:"test_case"`
-	Execution Execution                   `json:"execution"`
+	PolicyID         string                      `json:"policy_id,omitempty"`
+	TestCase         model.AuthorizationTestCase `json:"test_case"`
+	Execution        Execution                   `json:"execution"`
+	CaseSnapshotJSON string                      `json:"case_snapshot_json,omitempty"`
 }
 
 // Execution controls the HTTP client for this job. Zero values use client defaults.
@@ -91,12 +96,18 @@ func ParseLiteral(data []byte) (Envelope, error) {
 		if err := json.Unmarshal(data, &e); err != nil {
 			return Envelope{}, fmt.Errorf("parse job: %w", err)
 		}
+		var config map[string]json.RawMessage
+		if err := json.Unmarshal(probe["config"], &config); err != nil {
+			return Envelope{}, fmt.Errorf("parse job config: %w", err)
+		}
+		e.RawTestCase = append(json.RawMessage(nil), config["test_case"]...)
 	} else {
 		var tc model.AuthorizationTestCase
 		if err := json.Unmarshal(data, &tc); err != nil {
 			return Envelope{}, fmt.Errorf("parse job: %w", err)
 		}
 		e.Config.TestCase = tc
+		e.RawTestCase = append(json.RawMessage(nil), data...)
 	}
 	return e, nil
 }

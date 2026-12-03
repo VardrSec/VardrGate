@@ -60,6 +60,26 @@ func managedCancelJob(t *testing.T, base string, mode string) ([]string, string)
 	for i, id := range tc.Identities {
 		identities[i].(map[string]any)["credential"].(map[string]any)["value"] = id.Credential.Value
 	}
+	// Runner supplies the unresolved reviewed case separately from the literal
+	// credential values. Use the same envelope shape for this managed fixture.
+	caseData, err := json.Marshal(input["config"].(map[string]any)["test_case"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(caseData, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range tc.Identities {
+		credential := snapshot["identities"].([]any)[i].(map[string]any)["credential"].(map[string]any)
+		delete(credential, "value")
+		credential["value_env"] = "FIXTURE_" + id.ID
+	}
+	snapshotData, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input["config"].(map[string]any)["case_snapshot_json"] = string(snapshotData)
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +89,8 @@ func managedCancelJob(t *testing.T, base string, mode string) ([]string, string)
 		t.Fatal(err)
 	}
 	h := sha256.Sum256(tool)
-	plan := requestguard.Plan{Schema: "vardr.execution-plan/1", Profile: requestguard.Profile, ToolHash: hex.EncodeToString(h[:]), CaseHash: strings.Repeat("a", 64)}
+	caseHash := sha256.Sum256(snapshotData)
+	plan := requestguard.Plan{Schema: "vardr.execution-plan/1", Profile: requestguard.Profile, ToolHash: hex.EncodeToString(h[:]), CaseHash: hex.EncodeToString(caseHash[:])}
 	plan.Execution.Timeout, plan.Execution.MaxBytes, plan.Execution.AllowPrivate = 10, 1000, true
 	appendDispatch := func(phase, id string, req model.RequestTemplate) {
 		plan.Dispatches = append(plan.Dispatches, requestguard.Dispatch{Phase: phase, IdentityID: id, Max: 1, Request: requestguard.Request{Method: req.Method, URL: req.URL}})

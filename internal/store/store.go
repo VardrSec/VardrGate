@@ -33,7 +33,14 @@ var (
 	ErrNotFound       = errors.New("job not found")
 	ErrAlreadyClaimed = errors.New("job already claimed")
 	ErrInvalidStatus  = errors.New("invalid status")
+	ErrClaimMismatch  = errors.New("job belongs to another runner")
+	ErrLeaseExpired   = errors.New("job claim lease expired")
+	ErrInvalidState   = errors.New("job is not active")
 )
+
+// A lease bounds how long an absent runner may continue changing a job. Expiry
+// never requeues work automatically: an operator must review uncertain effects.
+const ClaimLeaseDuration = 30 * time.Minute
 
 // Event is a single lifecycle event streamed by a runner.
 type Event struct {
@@ -54,6 +61,7 @@ type Job struct {
 	Status       string          `json:"status"`
 	ErrorMessage string          `json:"error_message,omitempty"`
 	ClaimedBy    string          `json:"claimed_by,omitempty"`
+	LeaseUntil   time.Time       `json:"lease_until,omitempty"`
 	Events       []Event         `json:"events,omitempty"`
 	Result       json.RawMessage `json:"result,omitempty"`
 	CreatedAt    time.Time       `json:"created_at"`
@@ -86,9 +94,10 @@ type Store interface {
 	Get(id string) (Job, bool)
 	Pending() []Job
 	Claim(id, runner string) (Job, error)
-	AppendEvent(id string, ev Event) error
-	SetResult(id string, result json.RawMessage) error
-	Complete(id, status, errMsg string) error
+	Renew(id, runner string) (Job, error)
+	AppendEvent(id, runner string, ev Event) error
+	SetResult(id, runner string, result json.RawMessage) error
+	Complete(id, runner, status, errMsg string) error
 	Heartbeat(info RunnerInfo)
 	Runners() []RunnerInfo
 	Audit(entry AuditEntry)
@@ -126,6 +135,8 @@ func (m *Memory) Create(job Job) (Job, error) {
 	}
 	now := m.now()
 	job.Status = StatusPending
+	job.ClaimedBy = ""
+	job.LeaseUntil = time.Time{}
 	job.CreatedAt = now
 	job.UpdatedAt = now
 	stored := job
@@ -166,44 +177,84 @@ func (m *Memory) Claim(id, runner string) (Job, error) {
 	if j.Status != StatusPending {
 		return Job{}, ErrAlreadyClaimed
 	}
+	if runner == "" {
+		return Job{}, ErrClaimMismatch
+	}
 	j.Status = StatusClaimed
 	j.ClaimedBy = runner
 	j.UpdatedAt = m.now()
+	j.LeaseUntil = j.UpdatedAt.Add(ClaimLeaseDuration)
 	return *j, nil
 }
 
-func (m *Memory) AppendEvent(id string, ev Event) error {
+func claimActive(j *Job, runner string, now time.Time) error {
+	if j.Status != StatusClaimed && j.Status != StatusRunning {
+		return ErrInvalidState
+	}
+	if runner == "" || j.ClaimedBy != runner {
+		return ErrClaimMismatch
+	}
+	if !j.LeaseUntil.After(now) {
+		return ErrLeaseExpired
+	}
+	return nil
+}
+
+func (m *Memory) Renew(id, runner string) (Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[id]
+	if !ok {
+		return Job{}, ErrNotFound
+	}
+	now := m.now()
+	if err := claimActive(j, runner, now); err != nil {
+		return Job{}, err
+	}
+	j.LeaseUntil = now.Add(ClaimLeaseDuration)
+	j.UpdatedAt = now
+	return *j, nil
+}
+
+func (m *Memory) AppendEvent(id, runner string, ev Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j, ok := m.jobs[id]
 	if !ok {
 		return ErrNotFound
 	}
+	now := m.now()
+	if err := claimActive(j, runner, now); err != nil {
+		return err
+	}
 	if ev.At.IsZero() {
-		ev.At = m.now()
+		ev.At = now
 	}
 	j.Events = append(j.Events, ev)
 	// A "running" event advances a claimed job's status for observability.
 	if ev.Kind == "running" && j.Status == StatusClaimed {
 		j.Status = StatusRunning
 	}
-	j.UpdatedAt = m.now()
+	j.UpdatedAt = now
 	return nil
 }
 
-func (m *Memory) SetResult(id string, result json.RawMessage) error {
+func (m *Memory) SetResult(id, runner string, result json.RawMessage) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j, ok := m.jobs[id]
 	if !ok {
 		return ErrNotFound
 	}
+	if err := claimActive(j, runner, m.now()); err != nil {
+		return err
+	}
 	j.Result = result
 	j.UpdatedAt = m.now()
 	return nil
 }
 
-func (m *Memory) Complete(id, status, errMsg string) error {
+func (m *Memory) Complete(id, runner, status, errMsg string) error {
 	if status != StatusDone && status != StatusFailed {
 		return ErrInvalidStatus
 	}
@@ -213,8 +264,12 @@ func (m *Memory) Complete(id, status, errMsg string) error {
 	if !ok {
 		return ErrNotFound
 	}
+	if err := claimActive(j, runner, m.now()); err != nil {
+		return err
+	}
 	j.Status = status
 	j.ErrorMessage = errMsg
+	j.LeaseUntil = time.Time{}
 	j.UpdatedAt = m.now()
 	return nil
 }

@@ -25,11 +25,12 @@ inputs:
     default: "true"
   verify-attestation:
     description: >
-      Also verify the archive's GitHub build provenance with `gh attestation verify`.
+      Verify the archive's GitHub build provenance with `gh attestation verify`.
       The checksum check only proves the download is intact; provenance proves it
-      was built by this repository's release workflow.
+      was built by this repository's release workflow. Set to "false" only for a
+      legacy or nonofficial release without provenance.
     required: false
-    default: "false"
+    default: "true"
   step-summary:
     description: Append stdout to the job summary. Pair with --format markdown.
     required: false
@@ -55,6 +56,11 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+
+        case "$VERIFY_ATTESTATION" in
+          true|false) ;;
+          *) echo "::error::verify-attestation must be 'true' or 'false'."; exit 1 ;;
+        esac
 
         version="${INPUT_VERSION#v}"
         if [ -z "$version" ]; then
@@ -115,7 +121,10 @@ runs:
         fi
 
         if [ "$VERIFY_ATTESTATION" = true ]; then
-          gh attestation verify "$dir/$archive" --repo VardrSec/VardrGate
+          gh attestation verify "$dir/$archive" \
+            --repo VardrSec/VardrGate \
+            --signer-workflow VardrSec/VardrGate/.github/workflows/release.yml \
+            --source-ref "refs/tags/v${version}"
         fi
 
         if [ "$ext" = zip ]; then
