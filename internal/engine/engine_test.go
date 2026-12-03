@@ -698,6 +698,44 @@ func TestRun_CORS_ReflectedWithCredentials(t *testing.T) {
 	}
 }
 
+func TestRun_CORS_LaterIdentityCanRevealStrongerPolicy(t *testing.T) {
+	for _, first := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{name: "unrelated header", headers: map[string]string{"Content-Type": "application/json"}},
+		{name: "lower severity CORS", headers: map[string]string{"Access-Control-Allow-Origin": "*"}},
+	} {
+		t.Run(first.name, func(t *testing.T) {
+			tc := baseTC()
+			tc.CORS = &model.CORSCheck{ProbeOrigin: "https://evil.example"}
+			eng := New(&stubExecutor{
+				responses: map[string]int{"admin": http.StatusForbidden, "user": http.StatusOK},
+				headers: map[string]map[string]string{
+					"admin": first.headers,
+					"user": {
+						"Access-Control-Allow-Origin":      "https://evil.example",
+						"Access-Control-Allow-Credentials": "true",
+					},
+				},
+			})
+			result, err := eng.Run(context.Background(), tc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cors []model.Finding
+			for _, finding := range result.Findings {
+				if finding.Category == model.CategoryCORSMisconfiguration {
+					cors = append(cors, finding)
+				}
+			}
+			if len(cors) != 1 || cors[0].Severity != model.SeverityHigh || cors[0].IdentityID != "user" {
+				t.Fatalf("want one high CORS finding from later identity, got %+v", cors)
+			}
+		})
+	}
+}
+
 func TestRun_CORS_ReflectedNoCredentialsIsLow(t *testing.T) {
 	tc := baseTC()
 	tc.CORS = &model.CORSCheck{ProbeOrigin: "https://evil.example"}

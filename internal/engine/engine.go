@@ -200,8 +200,8 @@ func (e *Engine) run(ctx context.Context, tc model.AuthorizationTestCase, checkp
 	}
 	guardVerifiedDenials(tc, verified)
 
-	// CORS policy is endpoint-level, so evaluate it once from the first usable
-	// response.
+	// CORS policy is endpoint-level. Inspect every usable identity response and
+	// report the strongest observation once.
 	if tc.CORS != nil && tc.CORS.ProbeOrigin != "" {
 		if finding, ok := corsFinding(tc, execByID); ok {
 			result.Findings = append(result.Findings, finding)
@@ -586,63 +586,59 @@ func withHeader(tmpl model.RequestTemplate, key, value string) model.RequestTemp
 	return tmpl
 }
 
-// corsFinding inspects the first usable response for a cross-origin policy that
+// corsFinding inspects every usable response for a cross-origin policy that
 // reflects the arbitrary probe origin (or is a wildcard). Reflecting an origin
 // while also allowing credentials is the dangerous case (high); a reflected or
 // wildcard origin without credentials is reported at low severity.
 func corsFinding(tc model.AuthorizationTestCase, execByID map[string]model.ExecutionResult) (model.Finding, bool) {
-	var headers map[string]string
-	var observedBy string
+	var strongest model.Finding
+	found := false
 	for _, identity := range tc.Identities {
 		ex := execByID[identity.ID]
-		if ex.Error == "" && len(ex.Headers) > 0 {
-			headers = ex.Headers
-			observedBy = identity.ID
-			break
+		if ex.Error != "" || len(ex.Headers) == 0 {
+			continue
+		}
+
+		acao := headerValue(ex.Headers, "Access-Control-Allow-Origin")
+		credentials := strings.EqualFold(headerValue(ex.Headers, "Access-Control-Allow-Credentials"), "true")
+		reflected := acao == tc.CORS.ProbeOrigin
+		wildcard := acao == "*"
+		if !reflected && !wildcard {
+			continue
+		}
+
+		severity := model.SeverityLow
+		confidence := model.ConfidenceMedium
+		reason := "permissive_cors: origin " + describeACAO(reflected, wildcard)
+		if reflected && credentials {
+			severity = model.SeverityHigh
+			confidence = model.ConfidenceHigh
+			reason = "credentialed_cors: arbitrary origin reflected with credentials allowed"
+		}
+
+		// Keep one endpoint-level finding while retaining the identity that
+		// supplied the strongest observation.
+		if !found || severity.Rank() > strongest.Severity.Rank() {
+			strongest = model.Finding{
+				Category:   model.CategoryCORSMisconfiguration,
+				Severity:   severity,
+				Confidence: confidence,
+				IdentityID: identity.ID,
+				Message:    fmt.Sprintf("endpoint returned a permissive CORS policy for probe origin %q", tc.CORS.ProbeOrigin),
+				DetectedAt: time.Now().UTC(),
+				Evidence: []string{
+					reason,
+					fmt.Sprintf("access_control_allow_origin=%s", acao),
+					fmt.Sprintf("access_control_allow_credentials=%t", credentials),
+					fmt.Sprintf("probe_origin=%s", tc.CORS.ProbeOrigin),
+					fmt.Sprintf("observed_on_identity=%s", identity.ID),
+					fmt.Sprintf("url=%s %s", tc.Request.Method, sanitizeURL(tc.Request.URL)),
+				},
+			}
+			found = true
 		}
 	}
-	if headers == nil {
-		return model.Finding{}, false
-	}
-
-	acao := headerValue(headers, "Access-Control-Allow-Origin")
-	if acao == "" {
-		return model.Finding{}, false
-	}
-	credentials := strings.EqualFold(headerValue(headers, "Access-Control-Allow-Credentials"), "true")
-	reflected := acao == tc.CORS.ProbeOrigin
-	wildcard := acao == "*"
-	if !reflected && !wildcard {
-		return model.Finding{}, false
-	}
-
-	severity := model.SeverityLow
-	confidence := model.ConfidenceMedium
-	reason := "permissive_cors: origin " + describeACAO(reflected, wildcard)
-	if reflected && credentials {
-		severity = model.SeverityHigh
-		confidence = model.ConfidenceHigh
-		reason = "credentialed_cors: arbitrary origin reflected with credentials allowed"
-	}
-
-	// The policy is endpoint-level, not per-caller, but the finding still records
-	// which identity's response it was read from so the observation is traceable.
-	return model.Finding{
-		Category:   model.CategoryCORSMisconfiguration,
-		Severity:   severity,
-		Confidence: confidence,
-		IdentityID: observedBy,
-		Message:    fmt.Sprintf("endpoint returned a permissive CORS policy for probe origin %q", tc.CORS.ProbeOrigin),
-		DetectedAt: time.Now().UTC(),
-		Evidence: []string{
-			reason,
-			fmt.Sprintf("access_control_allow_origin=%s", acao),
-			fmt.Sprintf("access_control_allow_credentials=%t", credentials),
-			fmt.Sprintf("probe_origin=%s", tc.CORS.ProbeOrigin),
-			fmt.Sprintf("observed_on_identity=%s", observedBy),
-			fmt.Sprintf("url=%s %s", tc.Request.Method, sanitizeURL(tc.Request.URL)),
-		},
-	}, true
+	return strongest, found
 }
 
 func describeACAO(reflected, wildcard bool) string {
