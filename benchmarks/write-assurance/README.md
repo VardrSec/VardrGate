@@ -1,6 +1,6 @@
 # Write timing and isolation regression evidence
 
-Baseline: merged Gate `e86b8cd`. Implementation: `e8269e9`.
+Compared Gate revisions: baseline `e86b8cd`; revised engine `e8269e9`.
 These are source-informed checks, not an independent configuration study or a
 production accuracy estimate. Inputs and violation labels stay fixed.
 
@@ -33,7 +33,7 @@ recall**. Four delayed/accepted commits remain missed and are counted as such.
 false declaration or enforce remote isolation. Omitted settings retain legacy
 assumptions except for unchanged state after HTTP 202, now inconclusive.
 
-From a separate baseline checkout and this implementation checkout:
+From a separate baseline checkout and the revised checkout:
 
 ```sh
 git worktree add --detach /tmp/gate-write-before e86b8cd
