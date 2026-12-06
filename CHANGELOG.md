@@ -31,7 +31,6 @@ published archives or a release date. See [source-version notes](docs/releases/v
 - Support cooperative cancellation without background execution.
 - Reject duplicate JSON keys at the fixed-request boundary.
 - Protect agent-local credentials and preserve secret-scanning coverage.
-- Separate public user documentation from private planning and validation notes.
 
 - Reconcile standalone and Full/Mapless setup guidance, execution ownership and
   explicit finding-severity exit gating with the current implementation.
@@ -59,7 +58,7 @@ published archives or a release date. See [source-version notes](docs/releases/v
   VardrRunner, passes it so resolved values are never read again as
   references and a stored case cannot pull variables from Gate's environment.
   Existing input paths keep their expansion. Deploy this build before a
-  Runner release that requires the flag. See ADR 0028.
+  Runner release that requires the flag.
 
 - A failed `{{name}}` substitution in an identity's credential value no longer
   quotes the value in the error message.
@@ -85,40 +84,40 @@ published archives or a release date. See [source-version notes](docs/releases/v
 - Bind saved CLI regressions to the unresolved input digest and a relevant
   finding; legacy unbound results require explicit manual opt-in. Bound offline
   HAR size, correlation and response-analysis work. Withhold verified writes
-  after cancellation or a reset baseline mismatch. See ADR 0027.
+  after cancellation or a reset baseline mismatch.
 
 - Per-identity credential checks, raw execution indices and value-free write
   readback provenance in JSON/text/Markdown. Failed preflights explain every
   caller's untested outcome; optional verifier principal checks are honored.
-  See ADR 0026 and [identity evidence](docs/identity-evidence.md).
+  See [identity evidence](docs/identity-evidence.md).
 
 - `regression save` retains an operator-confirmed unresolved case for the
   existing runner, with a template hash and literal credential guards. Request,
-  setup, preflight and assertion references bind at execution. See ADR 0025.
+  setup, preflight and assertion references bind at execution.
 
 - Explicit changed/created/deleted verification strategies, reviewed readback
   status transitions and fixed fixture resets for multiple unknown-value writes.
-  Failed readback/reset and consumed baselines remain inconclusive. See ADR 0024.
+  Failed readback/reset and consumed baselines remain inconclusive.
 
 - Confirmed denial profiles in policies/suites, scoped to exact endpoints and
   compiled into existing assertions with optional conjunctive status checks.
-  Unmatched/conflicting evidence stays inconclusive. See ADR 0023 and
+  Unmatched/conflicting evidence stays inconclusive. See
   [denial profiles](docs/denial-profiles.md).
 
 - Policy-assisted `gen`: review-only permissions and peer/cross-tenant templates,
   with optional origin-scoped offline HAR hypotheses. Captured values are never
   retained; operators must confirm identities, ownership and permissions.
-  See [discovery guidance](docs/policy-assisted-discovery.md) and ADR 0022.
+  See [discovery guidance](docs/policy-assisted-discovery.md).
 
 - Write-verification `environment` explicitly declares unknown or reviewed
   synchronous/isolated execution. Unknown environments remain inconclusive;
   omitted settings retain compatibility. HTTP 202 with no observed effect is
-  now inconclusive in every mode. See ADR 0021.
+  now inconclusive in every mode.
 
 - Optional strict identity assurance requires preflight for every assessed
   credentialed identity, with anonymous/skip exemptions and no endpoint guessing.
   Suite settings persist this requirement and inconclusive exit gating. Explicit
-  CLI booleans override suite configuration. See ADR 0020 and docs/strict-ci.md.
+  CLI booleans override suite configuration. See docs/strict-ci.md.
 
 - **Response assertions.** Policy `response.assertions`, and
   `expected_access[].response_assertions` in the HTTP API, declare JSON values
@@ -127,7 +126,6 @@ published archives or a release date. See [source-version notes](docs/releases/v
   configured, assertions decide the result with no status fallback, and they
   outrank `deny_status`/`deny_when`. Unmatched or conflicting evidence is
   inconclusive. Evidence carries assertion indices only. See
-  ADR 0016 and
   `docs/response-assertions.md`.
 - **Write verification.** Policy `verify` and `write_verification` in the HTTP
   API name a separate reader that observes the target's state before and after
@@ -135,9 +133,7 @@ published archives or a release date. See [source-version notes](docs/releases/v
   is access, whatever the write's own status says. Failed or refused reads,
   concurrent changes, an already-present target value and unexpected changes
   are inconclusive. The request is withheld when its before-state cannot be
-  read. Only reason codes are reported. See
-  ADR 0017 and
-  `docs/write-verification.md`.
+  read. Only reason codes are reported. See `docs/write-verification.md`.
 - **Request body in policies.** `api.body` (JSON) and `api.headers` are sent
   by every identity, so a policy can test a write endpoint that reads JSON.
   Content-Type defaults to `application/json` when a body is set.
@@ -152,7 +148,6 @@ published archives or a release date. See [source-version notes](docs/releases/v
   `benchmarks/`. CI runs both modes, retains the reports, and enforces
   regression budgets in `go test`.
 
-
 - **Policy suites.** `vardrgate policy run --suite <file>` runs many policies
   against one environment as one command with one exit code. Each entry names a
   policy and its path parameters, with an optional tenant, id and identities
@@ -162,8 +157,7 @@ published archives or a release date. See [source-version notes](docs/releases/v
   `base`, `params` and `tenant`, `--base` overrides the suite, and every entry is
   compiled and validated before any request is sent. An entry that fails at run
   time, such as a failed setup step, is reported as not run while the rest of
-  the suite continues, and the run exits 3. See
-  ADR 0013 and `examples/suite.yaml`.
+  the suite continues, and the run exits 3. See `examples/suite.yaml`.
 - **Report formats.** `policy run` and `run` accept `--format text|markdown`
   for readable stdout and `--sarif <file>` for SARIF 2.1.0 (GitHub code
   scanning). JSON remains the default and `--out` always writes JSON, so
@@ -171,13 +165,12 @@ published archives or a release date. See [source-version notes](docs/releases/v
   before the exit code is decided. Every format states when a case tested
   nothing, and SARIF marks such a run unsuccessful instead of showing an empty
   scan. SARIF fingerprints use only the case id, category and identity, so
-  alerts track across runs. See ADR 0014.
+  alerts track across runs.
 - **GitHub Action.** `uses: VardrSec/VardrGate@vX.Y.Z` installs the matching
   release, verifies it against `SHA256SUMS` (optionally also its build
   provenance), runs `vardrgate` with the given arguments, writes stdout to the
   job summary, and exposes the exit code. It never installs an unpinned
-  "latest". CI exercises it on Ubuntu, macOS and Windows. See
-  ADR 0015.
+  "latest". CI exercises it on Ubuntu, macOS and Windows.
 - `SECURITY.md` with private reporting instructions and scope.
 
 ### Changed
@@ -188,8 +181,7 @@ published archives or a release date. See [source-version notes](docs/releases/v
   assertion and write-verification decisions. Cases where the API refuses
   authorization with 401 opt out with the new `response.unauthorized_is_denial`
   (JSON `unauthorized_is_denial`). Listing 401 in `deny_status` behaves exactly
-  as before and does not opt out. Findings are unchanged. See
-  ADR 0019.
+  as before and does not opt out. Findings are unchanged.
 - Reports now show status-only ambiguous outcomes (for example, an undeclared
   404 on an expected denial) as inconclusive. Findings and exit codes are
   unchanged.
@@ -210,8 +202,8 @@ published archives or a release date. See [source-version notes](docs/releases/v
   observed effects still prove access even when the write reports an error.
 - Unchanged deny-expected writes require a demonstrated allow-expected positive
   control; missing or failed controls are explicit inconclusive assessments.
-  See ADR 0018.
-- Reports now explain the four ADR 0018 inconclusive reasons
+
+- Reports now explain the four inconclusive reasons
   (`no_positive_control`, `positive_control_failed`, `write_execution_error`,
   `verifier_unexpected_status`) instead of printing the bare code. A test now
   fails if any engine inconclusive reason lacks an explanation.
@@ -244,7 +236,6 @@ include SHA-256 checksums and GitHub build provenance. See
   same-origin GET before authorization requests. Any failure aborts the case with
   safe per-identity diagnostics and CLI exit 3. Add a required-preflight CLI guard
   for Runner compatibility. No automatic refresh or new dependency is introduced.
-  See ADR 0011.
 
 ### Documentation
 
@@ -271,7 +262,7 @@ include SHA-256 checksums and GitHub build provenance. See
   refused* produced a critical finding. Declare the convention with
   `response.deny_when` and the refusal is recognized; the condition outranks the
   status line. This is a correctness fix — the tool was manufacturing criticals
-  against correctly-behaving software. See ADR 0008.
+  against correctly-behaving software.
 
 ### Added
 
@@ -286,12 +277,12 @@ include SHA-256 checksums and GitHub build provenance. See
   rather than the status line, via `body_contains` or a dotted-path
   `json_field` match. Authored, never inferred. Findings carry
   `deny_when_matched:` evidence so a reader can see why a 2xx was read as a
-  refusal. Completes ADR 0007's deny model; see ADR 0008.
+  refusal.
 - **Mutation safety**: `POST`, `PUT`, `PATCH`, and `DELETE` are refused unless
   the policy sets `api.mutating: true` or the caller passes `--allow-mutating`.
   A test case replays one request as every identity, so an unsafe method was
   performing its mutation once per caller — deleting the same object three
-  times — with no warning. Setup steps are held to the same rule. See ADR 0008.
+  times — with no warning. Setup steps are held to the same rule.
 - **`object_property_exposure`** (OWASP API3:2023, broken object property level
   authorization): a caller that must not see them receiving properties which
   govern authorization or value — `role`, `is_admin`, `permissions`, `balance`,
@@ -309,14 +300,13 @@ include SHA-256 checksums and GitHub build provenance. See
   id, and identity credentials. This covers both authentication handshakes and
   create-as-A-then-read-as-B, which is a class of object-level authorization
   test a single stateless request cannot reach. A failed step aborts the run
-  with exit 3 — nothing was tested. See ADR 0010.
+  with exit 3 — nothing was tested.
 - **`vardrgate discover`**: propose a draft policy per operation from an OpenAPI
   spec, inferring the object identifier, resource type and — with `--sample` —
   the tenant field and sensitive properties, explaining every inference. **Every
   expectation is emitted as `TODO`, which the policy parser rejects**, so a draft
   physically cannot execute until a human has decided who should be allowed to
-  call the endpoint. Inference may inform authoring, never assertion. See
-  ADR 0009.
+  call the endpoint. Inference may inform authoring, never assertion.
 - `openapi.Spec.Operations()` for walking a document without duplicating the
   traversal, and `compare.ValueAtPath` for exact dotted-path lookups.
 
@@ -326,7 +316,7 @@ include SHA-256 checksums and GitHub build provenance. See
   compiled test cases that no command could run, so the policy format was
   unreachable from the CLI. Identities come from a JSON array whose `role`
   matches a key in the policy's `expect` map; see `examples/identities.json`.
-  See ADR 0006.
+
 - **`--fail-on <severity>`** on `run`, `policy run`, and `demo`, with distinct
   exit codes: `0` clean, `1` usage or input error, `2` findings at or above the
   threshold, `3` a case reached nothing. Defaults to `none`, so gating is opt-in.
@@ -354,11 +344,11 @@ include SHA-256 checksums and GitHub build provenance. See
   it now compiles to the test case, and any listed status code is classified as
   an explicit deny. An API that returns 404 to avoid confirming an object exists
   can finally be tested. A 2xx in the list is rejected — a success code cannot
-  mean denied. See ADR 0007.
+  mean denied.
 - **Policy `api.resource.tenant_field` is now enforced.** When no tenant is
   bound, the engine reads that field from the offending identity's own response
   body, so `cross_tenant_access` no longer requires knowing the target object's
-  tenant in advance. A bound `resource.tenant_id` still wins. See ADR 0007.
+  tenant in advance. A bound `resource.tenant_id` still wins.
 - Findings from a policy with a declared deny convention carry
   `deny_status_declared=` evidence, and the execution record is reclassified
   alongside the finding so a single result document cannot contradict itself.
@@ -375,7 +365,7 @@ include SHA-256 checksums and GitHub build provenance. See
 - **`vardrgate --help` started a web server.** Subcommand dispatch fell through
   to `serve` for any unrecognized argument. Unknown commands now exit 1 with
   usage; a bare `vardrgate` still serves, as documented.
-- Dead link to `enterprise-platform.md` in the README and CLAUDE.md — the file
+- Dead link to `enterprise-platform.md` in the README — the file
   has never existed in this repository.
 
 ### Breaking
@@ -435,7 +425,7 @@ include SHA-256 checksums and GitHub build provenance. See
   operation to the caller's tenant. Jobs and audit entries are tagged with the
   owning tenant; cross-tenant access to a job returns 404 (existence is never
   revealed); pending and audit lists are tenant-filtered. A single
-  `VARDRGATE_API_KEY` still works and maps to the `default` tenant. See ADR 0005.
+  `VARDRGATE_API_KEY` still works and maps to the `default` tenant.
 - **Audit log**: an append-only trail of queue actions (`job_created`,
   `job_claimed`, `job_result_uploaded`, `job_completed`, `runner_heartbeat`)
   recorded by both stores and exposed at `GET /audit` (`?limit=N`, bearer-protected).
@@ -445,7 +435,7 @@ include SHA-256 checksums and GitHub build provenance. See
   in-memory store, selected at startup; unset keeps the in-memory store. The
   conformance suite runs against both, and a test verifies survival across
   reopen. PostgreSQL remains the intended production driver behind the same
-  interface. See ADR 0004.
+  interface.
 - **Runner job queue** (`internal/store` + HTTP endpoints): VardrGate can now be
   driven by VardrRunner. A `Store` interface with an in-memory implementation
   backs `POST /jobs`, `GET /jobs/pending`, `GET /jobs/{id}`,
@@ -453,32 +443,32 @@ include SHA-256 checksums and GitHub build provenance. See
   `PATCH /jobs/{id}` + `POST /jobs/{id}/done|failed` (completion),
   `POST /jobs/{id}/events`, `POST /jobs/{id}/upload`, and
   `POST /runner/heartbeat`. Shapes match VardrRunner's existing client exactly.
-  See ADR 0003.
+
 - **Bearer auth** on the runner endpoints via `VARDRGATE_API_KEY`. `/health` and
   `/tests/execute` remain open; an unset key disables auth for local dev (warned
   at startup).
 
-### Added (Phase 1)
+### Authorization and execution
 
 - **Resource-ownership model** (`model.Resource`): optional owner identity,
   object id, tenant, and required-role context on a test case, plus a
   `role_hierarchy` for privilege ranking.
 - **Ownership-aware finding classification**: `cross_tenant_access` (critical),
   `potential_bola` (high), and `privilege_escalation` (high) are now emitted
-  when — and only when — the resource context supports them. See ADR 0002.
+  when — and only when — the resource context supports them.
 - **Response-comparison evidence in findings**: an offending response is compared
   against a legitimate baseline (owner or any allowed identity); a matching body
   is flagged as strong evidence the same data was exposed. Wires the existing
   `compare` package into the engine.
 - **Declarative YAML policies** (`internal/policy`): parse an `api`/`expect`/
   `response` control file and compile it into a runnable test case given base
-  URL, path params, and identities. See ADR 0001.
+  URL, path params, and identities.
 - **`vardrgate run --job job.json --out result.json`**: offline execution
   subcommand and job envelope (`internal/job`), the CLI contract used by
   VardrRunner and CI. The binary still defaults to `serve`.
 - **GitHub Actions CI**: gofmt, `go vet`, `go test -race`, and build on every
   push and pull request.
-- Stable machine-readable error codes on the HTTP API (`code` field): 
+- Stable machine-readable error codes on the HTTP API (`code` field):
   `method_not_allowed`, `body_too_large`, `invalid_json`, `trailing_content`,
   `validation_failed`.
 
@@ -492,4 +482,4 @@ include SHA-256 checksums and GitHub build provenance. See
 
 ### Dependencies
 
-- Added `gopkg.in/yaml.v3` for policy parsing (see ADR 0001).
+- Added `gopkg.in/yaml.v3` for policy parsing.
