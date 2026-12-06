@@ -667,10 +667,6 @@ operator guidance, not executable Gate policies or evidence of coverage. The mat
 Runner 0.47.0 adds the matching assessment and preflight contract. Deploy the
 matching Map backend and upgrade Runner plus Gate before authoring preflight cases.
 
-The [combined acceptance harness](https://github.com/VardrSec/VardrMap/blob/main/scripts/integration/README.md)
-tests this workflow against bounded loopback fixtures with disposable SQLite or
-PostgreSQL for Map. It does not verify hosted GitHub OAuth or production deployment.
-
 ### Run a job envelope offline (VardrRunner contract)
 
 ```sh
@@ -707,16 +703,6 @@ envelope is then used exactly as written. VardrRunner passes it on every job.
   stays open. Without keys every route is open, which is meant for local
   development only.
 
-## Development
+## Releases
 
-```sh
-go test -race ./...
-go vet ./...
-gofmt -l .
-```
-
-CI runs formatting, vet, race tests, and build on every push. Releases use the
-version in `VERSION`; a matching `vX.Y.Z` tag verifies source, builds all five
-platform archives, attests their provenance and publishes them with checksums.
-See
-[`CHANGELOG.md`](CHANGELOG.md) for release notes.
+Release archives include checksums and provenance attestations. See the [changelog](CHANGELOG.md) for release notes.

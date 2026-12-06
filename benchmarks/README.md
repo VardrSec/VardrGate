@@ -1,25 +1,5 @@
 # Authorization effectiveness benchmark
 
-Run from the VardrGate repository root with the Go version in `go.mod`:
-
-```sh
-go run ./cmd/authbench -repeat 3 -out benchmarks/authz-status-only.json
-go run ./cmd/authbench -assertions -repeat 3 -out benchmarks/authz-assertions.json
-go test ./...
-go vet ./...
-```
-
-The command starts a deliberately vulnerable synthetic API and the production
-VardrGate HTTP handler on ephemeral **loopback-only** listeners. It posts real
-JSON to `/tests/execute`; Gate uses its production engine and HTTP client to call
-the target. Both servers close on completion. No Docker, external services,
-downloads, credentials, or environment changes are required. The execution
-environment must permit localhost connections.
-
-Private targets are enabled only on the benchmark's client instance. Production
-defaults are unchanged. This exercises the API/client/engine path, not the
-`cmd/vardrgate` process startup or environment-variable parsing.
-
 ## Ground truth and scoring
 
 The versioned corpus is [`cases.json`](../cmd/authbench/cases.json). Alice owns
@@ -161,20 +141,3 @@ independent third-party applications.
 view of the document through a lab endpoint (`/secure/documents/1/content`),
 never through the scorer's audit. See the [write-assurance guide](write-assurance/README.md#existing-authorization-corpus)
 for the corpus and its limits, and the [recorded results](write-assurance/compatibility.json) for the counts.
-
-## Port to the current engine
-
-When the feature was ported from `17cf541` to the current `main`, which added
-setup, preflight, CORS and context-refined categories, two harness changes were
-needed. Neither changes the corpus or its labels:
-
-- Unsafe-method cases declare `mutating: true`, since validation now requires
-  it. Each case sends one identity once against fresh state.
-- The scorer accepts every unauthorized-access category. The engine now
-  reports the anonymous document read as `missing_authentication` (critical),
-  where it previously reported `unexpected_access`. Without this change, a
-  correct and more specific finding would be scored as a miss.
-
-With both changes, the ported branch reproduces the recorded counts exactly:
-status-only TP=6 FP=2 missed=3 TN=6 inconclusive=7, and with assertions TP=8
-FP=0 missed=1 TN=8 inconclusive=6.
