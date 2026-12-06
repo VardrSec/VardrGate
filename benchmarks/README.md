@@ -50,7 +50,7 @@ available to the benchmark scorer, not to Gate's decision logic.
 For expected denial, the corresponding finding is any unauthorized-access
 category: `unexpected_access`, or the more specific `missing_authentication`,
 `cross_tenant_access`, `potential_bola` or `privilege_escalation` that the engine
-derives from context (ADR 0002). For expected allowance, it is
+derives from context. For expected allowance, it is
 `authorization_mismatch`. Thus the overall metrics
 include one wrongly denied owner, as well as unauthorized-access failures.
 
@@ -169,7 +169,7 @@ setup, preflight, CORS and context-refined categories, two harness changes were
 needed. Neither changes the corpus or its labels:
 
 - Unsafe-method cases declare `mutating: true`, since validation now requires
-  it (ADR 0008). Each case sends one identity once against fresh state.
+  it. Each case sends one identity once against fresh state.
 - The scorer accepts every unauthorized-access category. The engine now
   reports the anonymous document read as `missing_authentication` (critical),
   where it previously reported `unexpected_access`. Without this change, a
