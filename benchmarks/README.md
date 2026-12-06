@@ -50,14 +50,6 @@ uses POST to avoid Go's automatic retries of idempotent GET requests.
 
 ## Recorded baseline
 
-[`authz-baseline.json`](authz-baseline.json) contains all 22 assessments, the raw
-Gate responses from the first run, target audit evidence, metrics, repeat count,
-Go/platform metadata, Git revision and working-tree status, and a SHA-256 source
-fingerprint. The fingerprint covers `go.mod`, the manifest, and all Go files
-under `cmd/` and `internal/`, with line endings normalized. The measured checkout
-included uncommitted edits on top of `17cf541`. That exact source is preserved as
-commit `f09687c` on branch `bench/measured-17cf541`, which reproduces these counts.
-
 Three fresh runs (66 assessments) produced identical classifications:
 
 | Measure | Count |
@@ -98,10 +90,9 @@ should retain these scoring rules and add independently verified ground truth.
 
 ## Response assertion improvement
 
-The original `authz-baseline.json` is preserved. Two new reports measure the
-current source over the same 22 scenarios and labels, each repeated three times:
+The same 22 scenarios were repeated three times for each configuration.
 
-| Measure | [Status only](authz-status-only.json) | [With assertions](authz-assertions.json) |
+| Measure | Status only | With assertions |
 |---|---:|---:|
 | True positives | 6 | 8 |
 | False positives | 2 | 0 |
@@ -140,4 +131,4 @@ independent third-party applications.
 `-verify` adds a write verifier to the three write cases. It reads the owner's
 view of the document through a lab endpoint (`/secure/documents/1/content`),
 never through the scorer's audit. See the [write-assurance guide](write-assurance/README.md#existing-authorization-corpus)
-for the corpus and its limits, and the [recorded results](write-assurance/compatibility.json) for the counts.
+for the corpus, counts and limits.

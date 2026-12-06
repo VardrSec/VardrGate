@@ -1,9 +1,6 @@
 # Strict assurance and real-app interface parity
 
-`vampi-parity.json` records 14 successful checks against the existing pinned
-VAmPI vulnerable/protected fixtures. It records the product revision, executable
-hash and lab revision. No credentials, response values, login bodies or private
-book contents are retained.
+Fourteen checks passed against the pinned synthetic fixtures.
 
 The integration driver uses the separate lab's reset and database-inspection
 helpers. It independently verifies whether a peer changes the victim password,
