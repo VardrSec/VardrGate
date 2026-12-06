@@ -101,7 +101,8 @@ published archives or a release date. See [source-version notes](docs/releases/v
 
 - Confirmed denial profiles in policies/suites, scoped to exact endpoints and
   compiled into existing assertions with optional conjunctive status checks.
-  Unmatched/conflicting evidence stays inconclusive. See [denial profiles](docs/denial-profiles.md).
+  Unmatched/conflicting evidence stays inconclusive. See
+  [denial profiles](docs/denial-profiles.md).
 
 - Policy-assisted `gen`: review-only permissions and peer/cross-tenant templates,
   with optional origin-scoped offline HAR hypotheses. Captured values are never
@@ -124,7 +125,8 @@ published archives or a release date. See [source-version notes](docs/releases/v
   returned with 403, 404 or 500, and refusals returned with 200. When
   configured, assertions decide the result with no status fallback, and they
   outrank `deny_status`/`deny_when`. Unmatched or conflicting evidence is
-  inconclusive. Evidence carries assertion indices only. See `docs/response-assertions.md`.
+  inconclusive. Evidence carries assertion indices only. See
+  `docs/response-assertions.md`.
 - **Write verification.** Policy `verify` and `write_verification` in the HTTP
   API name a separate reader that observes the target's state before and after
   each identity's request. An unchanged state is a denial, and a changed state
@@ -145,7 +147,6 @@ published archives or a release date. See [source-version notes](docs/releases/v
   deliberately vulnerable loopback API, with recorded reports under
   `benchmarks/`. CI runs both modes, retains the reports, and enforces
   regression budgets in `go test`.
-
 
 - **Policy suites.** `vardrgate policy run --suite <file>` runs many policies
   against one environment as one command with one exit code. Each entry names a
@@ -201,7 +202,7 @@ published archives or a release date. See [source-version notes](docs/releases/v
   observed effects still prove access even when the write reports an error.
 - Unchanged deny-expected writes require a demonstrated allow-expected positive
   control; missing or failed controls are explicit inconclusive assessments.
- 
+
 - Reports now explain the four inconclusive reasons
   (`no_positive_control`, `positive_control_failed`, `write_execution_error`,
   `verifier_unexpected_status`) instead of printing the bare code. A test now
@@ -235,7 +236,6 @@ include SHA-256 checksums and GitHub build provenance. See
   same-origin GET before authorization requests. Any failure aborts the case with
   safe per-identity diagnostics and CLI exit 3. Add a required-preflight CLI guard
   for Runner compatibility. No automatic refresh or new dependency is introduced.
- 
 
 ### Documentation
 
@@ -277,7 +277,7 @@ include SHA-256 checksums and GitHub build provenance. See
   rather than the status line, via `body_contains` or a dotted-path
   `json_field` match. Authored, never inferred. Findings carry
   `deny_when_matched:` evidence so a reader can see why a 2xx was read as a
-  refusal. 
+  refusal.
 - **Mutation safety**: `POST`, `PUT`, `PATCH`, and `DELETE` are refused unless
   the policy sets `api.mutating: true` or the caller passes `--allow-mutating`.
   A test case replays one request as every identity, so an unsafe method was
@@ -316,7 +316,7 @@ include SHA-256 checksums and GitHub build provenance. See
   compiled test cases that no command could run, so the policy format was
   unreachable from the CLI. Identities come from a JSON array whose `role`
   matches a key in the policy's `expect` map; see `examples/identities.json`.
- 
+
 - **`--fail-on <severity>`** on `run`, `policy run`, and `demo`, with distinct
   exit codes: `0` clean, `1` usage or input error, `2` findings at or above the
   threshold, `3` a case reached nothing. Defaults to `none`, so gating is opt-in.
@@ -443,12 +443,12 @@ include SHA-256 checksums and GitHub build provenance. See
   `PATCH /jobs/{id}` + `POST /jobs/{id}/done|failed` (completion),
   `POST /jobs/{id}/events`, `POST /jobs/{id}/upload`, and
   `POST /runner/heartbeat`. Shapes match VardrRunner's existing client exactly.
- 
+
 - **Bearer auth** on the runner endpoints via `VARDRGATE_API_KEY`. `/health` and
   `/tests/execute` remain open; an unset key disables auth for local dev (warned
   at startup).
 
-### Added
+### Authorization and execution
 
 - **Resource-ownership model** (`model.Resource`): optional owner identity,
   object id, tenant, and required-role context on a test case, plus a
@@ -468,7 +468,7 @@ include SHA-256 checksums and GitHub build provenance. See
   VardrRunner and CI. The binary still defaults to `serve`.
 - **GitHub Actions CI**: gofmt, `go vet`, `go test -race`, and build on every
   push and pull request.
-- Stable machine-readable error codes on the HTTP API (`code` field): 
+- Stable machine-readable error codes on the HTTP API (`code` field):
   `method_not_allowed`, `body_too_large`, `invalid_json`, `trailing_content`,
   `validation_failed`.
 
