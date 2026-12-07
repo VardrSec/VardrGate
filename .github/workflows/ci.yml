@@ -194,3 +194,28 @@ jobs:
         env:
           OUTCOME: ${{ steps.noversion.outcome }}
         run: test "$OUTCOME" = failure
+
+  result:
+    name: Gate CI result
+    if: always()
+    needs: [changes, build, action]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify selected jobs
+        env:
+          SELECTOR_RESULT: ${{ needs.changes.result }}
+          SELECT_CORE: ${{ needs.changes.outputs.core }}
+          SELECT_ACTION: ${{ needs.changes.outputs.action }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          ACTION_RESULT: ${{ needs.action.result }}
+        run: |
+          test "$SELECTOR_RESULT" = success
+          check_job() {
+            case "$2:$3" in
+              true:success|false:skipped) return 0 ;;
+              *) echo "::error::$1 selection='$2' result='$3'"; return 1 ;;
+            esac
+          }
+          check_job build "$SELECT_CORE" "$BUILD_RESULT"
+          check_job action "$SELECT_ACTION" "$ACTION_RESULT"
