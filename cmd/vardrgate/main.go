@@ -128,18 +128,20 @@ Commands:
   version    Print the version
   help       Print this message
 
-Run "vardrgate <command> -h" for the flags of one command.
+Use -h after a command that accepts flags, for example "vardrgate run -h".
+"vardrgate serve" starts the HTTP API and reads configuration from environment variables.
 
 Exit codes for commands that execute a test:
   0  ran; nothing at or above --fail-on
   1  usage or input error
   2  findings at or above --fail-on
-  3  every identity errored; nothing was tested
-  4  --fail-on-inconclusive and an expectation could not be judged
+  3  setup or preflight prevented testing, or a case could not run or reach its target
+  4  --fail-on-inconclusive and an expectation could not be judged, or guarded work was interrupted after reaching the target
 
 Output (policy run, run):
   --format json|text|markdown   stdout format (default json)
-  --out <file>                  result JSON
+  --out <file>                  write result JSON to a file and suppress JSON on stdout
+                                text and markdown formats still write to stdout
   --sarif <file>                SARIF 2.1.0 for code scanning
 
 Examples:

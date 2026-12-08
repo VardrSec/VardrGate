@@ -1,12 +1,13 @@
 # Strict identity assurance in CI
 
-## Build a compatible binary
+## Choose a compatible binary
 
-These controls are implemented on main but are not in the packaged v0.1.0
-release. That release supports the older `--require-identity-preflight` guard,
-not the complete-principal and inconclusive-gating settings used below.
+The [v0.2.0 release](releases/v0.2.0.md) includes strict identity preflight and
+inconclusive gating. Follow the [installation instructions](../README.md#see-it-work)
+and verify the release archive before use. The older v0.1.0 release supports
+`--require-identity-preflight`.
 
-For this guide, use Go 1.25 or newer and build the reviewed source revision in
+For the source-build option, use Go 1.25 or newer and build the reviewed revision in
 a new directory (POSIX shell):
 
 ```sh
@@ -26,8 +27,8 @@ The commands below use `./vardrgate` to select this binary rather than an older
 copy on PATH. On Windows, build with `-o vardrgate.exe` and invoke
 `.\vardrgate.exe` in PowerShell. A source build is not a newly published release;
 retain the source revision with your CI configuration. When using the GitHub
-Action, provide this reviewed binary on PATH and set `install: false` so the
-Action does not download and select v0.1.0 instead.
+Action, pin a compatible release such as `v0.2.0`, or put the reviewed source
+build on PATH and set `install: false` to use it.
 
 ## Configure strict assessment
 
