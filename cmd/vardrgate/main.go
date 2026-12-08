@@ -139,8 +139,9 @@ Exit codes for commands that execute a test:
   4  --fail-on-inconclusive and an expectation could not be judged, or guarded work was interrupted after reaching the target
 
 Output (policy run, run):
-  --format json|text|markdown   stdout format (default json, quiet with --out)
-  --out <file>                  result JSON
+  --format json|text|markdown   stdout format (default json)
+  --out <file>                  write result JSON to a file and suppress JSON on stdout
+                                text and markdown formats still write to stdout
   --sarif <file>                SARIF 2.1.0 for code scanning
 
 Examples:

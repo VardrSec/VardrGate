@@ -252,7 +252,7 @@ There is no implicit "latest": pin a release.
 | `--format json` (default) | Result JSON on stdout; nothing on stdout when `--out` is set |
 | `--format text` | A readable report on stdout: executions, findings by severity, a summary line |
 | `--format markdown` | Summary and findings tables on stdout, for a job summary or PR comment |
-| `--out <file>` | Result JSON, always |
+| `--out <file>` | Result JSON to a file. Explicit `text` and `markdown` formats still write to stdout. |
 | `--sarif <file>` | SARIF 2.1.0 for GitHub code scanning and other dashboards |
 
 Requested outputs are written before result-based exit checks, so reports are
