@@ -12,7 +12,7 @@ class ChangeRoutingTests(unittest.TestCase):
     def test_prose_does_not_run_binary_or_action_checks(self):
         self.assertEqual(
             classify(["README.md", "CHANGELOG.md", "SECURITY.md", "docs/strict-ci.md",
-                      "docs/releases/v0.3.0.md", "benchmarks/comparison/README.md"]),
+                      "docs/releases/v0.3.0.md", "benchmarks/README.md"]),
             (False, False),
         )
 

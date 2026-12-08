@@ -123,12 +123,3 @@ assertions.
 - At most 32 assertions per identity, pointers up to 1024 bytes, and each
   `equals` up to 8192 bytes. Invalid configuration fails validation before any
   request is sent. Error messages never echo assertion contents.
-
-## Measured effect
-
-On the synthetic corpus in [`benchmarks/`](../benchmarks/README.md), adding the
-endpoint assertion profile moves precision from 75.0% to 100% and recall from
-66.7% to 88.9%: 8 of 9 known failures, versus 6. The remaining miss is a write
-that completes before an HTTP 500. That corpus was designed alongside the
-feature. It shows the value of explicit domain knowledge and is not an estimate
-of real-world accuracy.

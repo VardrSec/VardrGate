@@ -101,6 +101,3 @@ fixture access; only then declare `synchronous_isolated`. Identity preflight
 does not establish these properties. Unknown write environments stay
 inconclusive and fail the configured completeness gate. Omitting the field
 retains legacy write assumptions. See [write verification](write-verification.md).
-
-Pinned VAmPI checks exercise the API, JSON CLI, job input and YAML verifier;
-see [interface parity evidence](../benchmarks/strict-ci/README.md).
