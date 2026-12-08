@@ -93,20 +93,13 @@ jobs:
           GOTOOLCHAIN: local
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
-      # Regression budgets are enforced by go test above (cmd/authbench). This
-      # step records each mode so every run retains a reproducible report.
+      # Regression budgets are enforced by go test above (cmd/authbench). The
+      # command also checks repeatability for each mode.
       - name: Authorization benchmark
         run: |
           go run ./cmd/authbench -repeat 3 -out "$RUNNER_TEMP/authz-status-only.json"
           go run ./cmd/authbench -assertions -repeat 3 -out "$RUNNER_TEMP/authz-assertions.json"
           go run ./cmd/authbench -assertions -verify -repeat 3 -out "$RUNNER_TEMP/authz-verified.json"
-
-      - name: Retain benchmark reports
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: authz-benchmark
-          retention-days: 1
-          path: ${{ runner.temp }}/authz-*.json
 
   # Exercises action.yml end to end against a published release on every runner
   # OS: download, checksum check, PATH setup, and exit-code propagation.

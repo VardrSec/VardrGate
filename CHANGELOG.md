@@ -143,10 +143,8 @@ published archives or a release date. See [source-version notes](docs/releases/v
 - **Inconclusive is never a pass.** Text, Markdown and SARIF reports list
   inconclusive assessments with an explanation. Markdown shows ⚠️ rather than
   ✅, and SARIF adds a warning notification. `--fail-on-inconclusive` exits 4.
-- **Authorization benchmark.** `go run ./cmd/authbench` scores Gate against a
-  deliberately vulnerable loopback API, with recorded reports under
-  `benchmarks/`. CI runs both modes, retains the reports, and enforces
-  regression budgets in `go test`.
+- **Authorization benchmark.** The Go regression suite enforces authorization
+  benchmark budgets on a synthetic corpus.
 
 - **Policy suites.** `vardrgate policy run --suite <file>` runs many policies
   against one environment as one command with one exit code. Each entry names a
