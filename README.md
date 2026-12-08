@@ -1,9 +1,8 @@
 # VardrGate
 
 For CI that requires complete principal checks and fails incomplete assessments,
-see [strict identity assurance](docs/strict-ci.md), including its pinned source
-build. These controls postdate the packaged v0.1.0 release. Existing configurations
-keep their compatibility defaults unless strict settings are supplied.
+see [strict identity assurance](docs/strict-ci.md). VardrGate v0.2.0 includes
+these controls. Enable strict settings explicitly.
 
 Generic scanners cannot reliably infer an application's intended authorization
 rules. VardrGate has you write those rules down: a short policy per endpoint
@@ -237,8 +236,8 @@ includes them, reference the action by that release tag and drop the build step:
 the action then installs the release named by its tag (or its `version` input),
 verifies the archive against that release's `SHA256SUMS`, runs `vardrgate` with
 `args`, writes stdout to the job summary, and exposes the exit code as
-`steps.<id>.outputs.exit-code`. Set
-build provenance with `gh attestation verify` by default, restricted to this
+`steps.<id>.outputs.exit-code`. The action verifies build provenance with
+`gh attestation verify` by default, restricted to this
 repository's release workflow and the requested release tag. A legacy release
 without provenance needs an explicit `verify-attestation: "false"` exception;
 other values are rejected.
@@ -256,8 +255,8 @@ There is no implicit "latest": pin a release.
 | `--out <file>` | Result JSON, always |
 | `--sarif <file>` | SARIF 2.1.0 for GitHub code scanning and other dashboards |
 
-All outputs are written before the exit code is decided, so they exist on exit 2
-and 3. Every format states when a case tested nothing, and SARIF marks the
+Requested outputs are written before result-based exit checks, so reports are
+available on exits 2, 3 and 4. Every format states when a case tested nothing, and SARIF marks the
 invocation unsuccessful rather than showing an empty, clean-looking scan. Run
 from the repository root so SARIF locations resolve to the policy files.
 

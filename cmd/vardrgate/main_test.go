@@ -28,7 +28,7 @@ func TestUsage_DocumentsExitCodes(t *testing.T) {
 	usage(&b)
 	got := b.String()
 
-	for _, want := range []string{"--fail-on", "nothing was tested", "0 ", "1 ", "2 ", "3 "} {
+	for _, want := range []string{"--fail-on", "preflight prevented testing", "guarded work was interrupted", "quiet with --out", "0 ", "1 ", "2 ", "3 ", "4 "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("usage is missing %q:\n%s", want, got)
 		}
