@@ -80,7 +80,7 @@ Executions:
 The data-exposure findings are critical rather than high because the leaked
 field is an API key. Severity follows the field's tier.
 
-To build from source instead, use Go 1.25 or newer, matching `go.mod`:
+To build from source instead, use Go 1.26 or newer, matching `go.mod`:
 
 ```sh
 git clone https://github.com/VardrSec/VardrGate
