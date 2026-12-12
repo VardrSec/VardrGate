@@ -196,7 +196,9 @@ func (e *Engine) run(ctx context.Context, tc model.AuthorizationTestCase, checkp
 		execByID[identity.ID] = exec
 	}
 	for _, identity := range tc.Identities {
-		result.Executions = append(result.Executions, execByID[identity.ID])
+		ex := execByID[identity.ID]
+		ex.Headers = model.HeaderPresence(ex.Headers)
+		result.Executions = append(result.Executions, ex)
 	}
 	guardVerifiedDenials(tc, verified)
 

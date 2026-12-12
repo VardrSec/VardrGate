@@ -50,10 +50,12 @@ CREATE TABLE IF NOT EXISTS jobs (
 	data       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_tenant ON jobs(COALESCE(json_extract(data, '$.tenant'), ''));
 CREATE TABLE IF NOT EXISTS runners (
 	hostname TEXT PRIMARY KEY,
 	data     TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_runners_tenant ON runners(COALESCE(json_extract(data, '$.tenant'), ''));
 CREATE TABLE IF NOT EXISTS audit (
 	seq    INTEGER PRIMARY KEY AUTOINCREMENT,
 	at     TEXT NOT NULL,
@@ -62,12 +64,37 @@ CREATE TABLE IF NOT EXISTS audit (
 	job_id TEXT,
 	actor  TEXT,
 	detail TEXT
-);`
+);
+CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit(COALESCE(tenant, ''), seq);`
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
+	if err := redactStoredResultHeaders(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("redact stored result headers: %w", err)
+	}
 	return &SQLite{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+}
+
+// Older databases can contain Gate results written before header values were redacted.
+// Keep the result structure and rewrite only records with values still present.
+func redactStoredResultHeaders(db *sql.DB) error {
+	_, err := db.Exec(`UPDATE jobs
+		SET data = json_set(data, '$.result.executions', json((
+			SELECT json_group_array(json(CASE
+				WHEN json_type(jobs.data, execution.fullkey || '.headers') = 'object'
+				THEN json_set(execution.value, '$.headers', json((
+					SELECT json_group_object(header.key, '[redacted]')
+					FROM json_each(jobs.data, execution.fullkey || '.headers') AS header)))
+				ELSE jobs.data -> execution.fullkey END))
+			FROM json_each(jobs.data, '$.result.executions') AS execution)))
+		WHERE json_type(data, '$.result.executions') = 'array' AND EXISTS (
+			SELECT 1 FROM json_each(jobs.data, '$.result.executions') AS execution
+			JOIN json_each(jobs.data, execution.fullkey || '.headers') AS header
+			WHERE json_type(jobs.data, execution.fullkey || '.headers') = 'object'
+			  AND header.value IS NOT '[redacted]')`)
+	return err
 }
 
 // Close releases the underlying database handle.
@@ -88,6 +115,9 @@ func (s *SQLite) Create(job Job) (Job, error) {
 		return Job{}, err
 	}
 	now := s.now()
+	if err := s.pruneJobs(now); err != nil {
+		return Job{}, err
+	}
 	job.Status = StatusPending
 	job.ClaimedBy = ""
 	job.LeaseUntil = time.Time{}
@@ -169,15 +199,7 @@ func (s *SQLite) AppendEvent(id, runner string, ev Event) error {
 		if err := claimActive(job, runner, now); err != nil {
 			return err
 		}
-		if ev.At.IsZero() {
-			ev.At = now
-		}
-		job.Events = append(job.Events, ev)
-		if ev.Kind == "running" && job.Status == StatusClaimed {
-			job.Status = StatusRunning
-		}
-		job.UpdatedAt = now
-		return nil
+		return appendEvent(job, ev, now)
 	})
 	return err
 }
@@ -189,7 +211,7 @@ func (s *SQLite) SetResult(id, runner string, result json.RawMessage) error {
 		if err := claimActive(job, runner, now); err != nil {
 			return err
 		}
-		job.Result = result
+		job.Result = withoutResponseHeaderValues(result)
 		job.UpdatedAt = now
 		return nil
 	})
@@ -215,27 +237,33 @@ func (s *SQLite) Complete(id, runner, status, errMsg string) error {
 	return err
 }
 
-func (s *SQLite) Heartbeat(info RunnerInfo) {
+func (s *SQLite) Heartbeat(info RunnerInfo) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if info.LastSeen.IsZero() {
 		info.LastSeen = s.now()
 	}
-	data, err := json.Marshal(info)
+	data, err := encodeHeartbeat(info)
 	if err != nil {
-		return
+		return err
 	}
-	_, _ = s.db.Exec(
-		`INSERT INTO runners(hostname, data) VALUES(?, ?)
-		 ON CONFLICT(hostname) DO UPDATE SET data = excluded.data`,
-		info.Hostname, string(data),
+	result, err := s.db.Exec(
+		`INSERT INTO runners(hostname, data)
+		 SELECT json_array(?, ?), ?
+		 WHERE (SELECT COUNT(*) FROM runners WHERE COALESCE(json_extract(data, '$.tenant'), '') = ?) < ?
+		    OR EXISTS (SELECT 1 FROM runners WHERE hostname = json_array(?, ?))
+		 ON CONFLICT(hostname) DO UPDATE SET data = excluded.data
+		 WHERE COALESCE(json_extract(runners.data, '$.tenant'), '') = ?`,
+		info.Tenant, info.Hostname, string(data), info.Tenant, maxRunnersPerTenant, info.Tenant, info.Hostname, info.Tenant,
 	)
+	return checkQuotaInsert(result, err)
 }
 
-func (s *SQLite) Runners() []RunnerInfo {
+func (s *SQLite) Runners(tenant string) []RunnerInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT data FROM runners ORDER BY hostname`)
+	rows, err := s.db.Query(`SELECT data FROM runners
+		WHERE COALESCE(json_extract(data, '$.tenant'), '') = ? ORDER BY json_extract(data, '$.hostname')`, tenant)
 	if err != nil {
 		return nil
 	}
@@ -260,18 +288,32 @@ func (s *SQLite) Audit(entry AuditEntry) {
 	if entry.At.IsZero() {
 		entry.At = s.now()
 	}
-	_, _ = s.db.Exec(
+	entry = boundAuditEntry(entry)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
 		`INSERT INTO audit(at, tenant, action, job_id, actor, detail) VALUES(?, ?, ?, ?, ?, ?)`,
 		entry.At.Format(time.RFC3339Nano), entry.Tenant, entry.Action, entry.JobID, entry.Actor, entry.Detail,
-	)
+	); err != nil {
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM audit WHERE seq IN (
+		SELECT seq FROM audit WHERE COALESCE(tenant, '') = ?
+		ORDER BY seq DESC LIMIT -1 OFFSET ?)`, entry.Tenant, maxAuditPerTenant); err != nil {
+		return
+	}
+	_ = tx.Commit()
 }
 
-func (s *SQLite) AuditLog(limit int) []AuditEntry {
+func (s *SQLite) AuditLog(tenant string, limit int) []AuditEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Fetch the newest rows, then reverse to oldest→newest for a stable timeline.
-	query := `SELECT at, tenant, action, job_id, actor, detail FROM audit ORDER BY seq DESC`
-	args := []any{}
+	query := `SELECT at, tenant, action, job_id, actor, detail FROM audit WHERE COALESCE(tenant, '') = ? ORDER BY seq DESC`
+	args := []any{tenant}
 	if limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit)
@@ -300,6 +342,30 @@ func (s *SQLite) AuditLog(limit int) []AuditEntry {
 	return desc
 }
 
+func (s *SQLite) Prune() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if err := s.pruneJobs(now); err != nil {
+		return err
+	}
+	cutoff := now.Add(-retentionPeriod).Format(time.RFC3339Nano)
+	if _, err := s.db.Exec(`DELETE FROM runners WHERE julianday(json_extract(data, '$.last_seen')) < julianday(?)`, cutoff); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM audit WHERE julianday(at) < julianday(?) OR seq IN (
+		SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY COALESCE(tenant, '') ORDER BY seq DESC) AS n FROM audit)
+		WHERE n > ?)`, cutoff, maxAuditPerTenant)
+	return err
+}
+
+func (s *SQLite) pruneJobs(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM jobs WHERE status IN (?, ?)
+		AND julianday(json_extract(data, '$.updated_at')) < julianday(?)`,
+		StatusDone, StatusFailed, now.Add(-retentionPeriod).Format(time.RFC3339Nano))
+	return err
+}
+
 // load reads and decodes a job. Returns sql.ErrNoRows when absent.
 func (s *SQLite) load(id string) (Job, error) {
 	job, _, err := s.loadRaw(id)
@@ -315,6 +381,7 @@ func (s *SQLite) loadRaw(id string) (Job, string, error) {
 	if err := json.Unmarshal([]byte(data), &j); err != nil {
 		return Job{}, "", err
 	}
+	j.Result = withoutResponseHeaderValues(j.Result)
 	return j, data, nil
 }
 
@@ -323,10 +390,22 @@ func (s *SQLite) insert(job Job) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(
-		`INSERT INTO jobs(id, status, created_at, data) VALUES(?, ?, ?, ?)`,
-		job.ID, job.Status, job.CreatedAt.Format(time.RFC3339Nano), string(data),
+	result, err := s.db.Exec(
+		`INSERT INTO jobs(id, status, created_at, data) SELECT ?, ?, ?, ?
+		 WHERE (SELECT COUNT(*) FROM jobs WHERE COALESCE(json_extract(data, '$.tenant'), '') = ?) < ?`,
+		job.ID, job.Status, job.CreatedAt.Format(time.RFC3339Nano), string(data), job.Tenant, maxJobsPerTenant,
 	)
+	return checkQuotaInsert(result, err)
+}
+
+func checkQuotaInsert(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrQuotaExceeded
+	}
 	return err
 }
 

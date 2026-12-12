@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Require HTTPS and API keys for non-loopback API listeners.
+- Build and verify Gate with Go 1.27.5.
+- Redact captured response header values and reject oversized result uploads.
+- Bound tenant queue storage and expire terminal records without removing active jobs.
+
 - Evaluate CORS probe responses across identities and report the strongest
   finding when the first response lacks it.
 - Add `vardrgate policy validate` to check standalone policy and suite inputs

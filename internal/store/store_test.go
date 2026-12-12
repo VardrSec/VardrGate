@@ -2,7 +2,9 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,6 +90,132 @@ func setStoreClock(m Store, now *time.Time) {
 		s.now = func() time.Time { return *now }
 	case *SQLite:
 		s.now = func() time.Time { return *now }
+	}
+}
+
+func TestStorageQuotaAndRetentionAreTenantScoped(t *testing.T) {
+	for name, m := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			setStoreClock(m, &now)
+			newJob := func(tenant string) Job {
+				t.Helper()
+				job, err := m.Create(Job{Tenant: tenant})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return job
+			}
+			done := newJob("a")
+			active := newJob("a")
+			if _, err := m.Claim(done.ID, "runner"); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Complete(done.ID, "runner", StatusDone, ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Claim(active.ID, "runner"); err != nil {
+				t.Fatal(err)
+			}
+			for range maxJobsPerTenant - 2 {
+				newJob("a")
+			}
+			if _, err := m.Create(Job{Tenant: "a"}); err != ErrQuotaExceeded {
+				t.Fatalf("tenant a at capacity: %v", err)
+			}
+			other := newJob("b")
+			now = now.Add(retentionPeriod + time.Second)
+			if err := m.Prune(); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := m.Get(done.ID); ok {
+				t.Fatal("expired terminal job still retained")
+			}
+			if _, ok := m.Get(active.ID); !ok {
+				t.Fatal("claimed job was removed after its lease expired")
+			}
+			if _, ok := m.Get(other.ID); !ok {
+				t.Fatal("another tenant's pending job was removed")
+			}
+			newJob("a")
+		})
+	}
+}
+
+func TestEventAndRunnerQuota(t *testing.T) {
+	for name, m := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			job, err := m.Create(Job{Tenant: "a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Claim(job.ID, "runner"); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.AppendEvent(job.ID, "runner", Event{Kind: "update", Text: strings.Repeat("x", maxEventBytes)}); err != ErrQuotaExceeded {
+				t.Fatalf("oversize event: %v", err)
+			}
+			for range maxEventsPerJob {
+				if err := m.AppendEvent(job.ID, "runner", Event{Kind: "update"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.AppendEvent(job.ID, "runner", Event{Kind: "update"}); err != ErrQuotaExceeded {
+				t.Fatalf("event capacity: %v", err)
+			}
+			if err := m.Complete(job.ID, "runner", StatusDone, ""); err != nil {
+				t.Fatal(err)
+			}
+			for i := range maxRunnersPerTenant {
+				if err := m.Heartbeat(RunnerInfo{Tenant: "a", Hostname: fmt.Sprint(i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.Heartbeat(RunnerInfo{Tenant: "a", Hostname: "extra"}); err != ErrQuotaExceeded {
+				t.Fatalf("runner capacity: %v", err)
+			}
+			if err := m.Heartbeat(RunnerInfo{Tenant: "a", Hostname: "0", Version: "updated"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Heartbeat(RunnerInfo{Tenant: "b", Hostname: "0", Version: "other"}); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := m.Runners("a"), m.Runners("b"); a[0].Version != "updated" || len(b) != 1 || b[0].Version != "other" {
+				t.Fatalf("runner heartbeats were not tenant-scoped")
+			}
+		})
+	}
+}
+
+func TestSQLiteRedactsOlderStoredResultsOnOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gate.db")
+	original, err := NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := original.Create(Job{Tenant: "a"})
+	if err != nil {
+		original.Close()
+		t.Fatal(err)
+	}
+	old := `{"executions":[{"headers":{"X-Request-Id":"synthetic-private"},"status_code":200}],"extra":true}`
+	_, err = original.db.Exec(`UPDATE jobs SET data=json_set(data, '$.result', json(?)) WHERE id=?`, old, job.ID)
+	original.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	var stored string
+	if err := reopened.db.QueryRow(`SELECT json_extract(data, '$.result') FROM jobs WHERE id=?`, job.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != `{"executions":[{"headers":{"X-Request-Id":"[redacted]"},"status_code":200}],"extra":true}` {
+		t.Fatalf("stored result = %s", stored)
 	}
 }
 
@@ -219,7 +347,7 @@ func TestHeartbeat_UpsertsAndLists(t *testing.T) {
 			m.Heartbeat(RunnerInfo{Hostname: "box-1", Version: "1.0", Tools: []string{"vardrgate"}})
 			m.Heartbeat(RunnerInfo{Hostname: "box-1", Version: "1.1"}) // upsert
 			m.Heartbeat(RunnerInfo{Hostname: "box-2"})
-			runners := m.Runners()
+			runners := m.Runners("")
 			if len(runners) != 2 {
 				t.Fatalf("expected 2 runners, got %d", len(runners))
 			}
@@ -240,7 +368,7 @@ func TestAudit_AppendsAndTailsByLimit(t *testing.T) {
 			m.Audit(AuditEntry{Action: "job_claimed", JobID: "a", Actor: "r1"})
 			m.Audit(AuditEntry{Action: "job_completed", JobID: "a", Detail: "done"})
 
-			all := m.AuditLog(0)
+			all := m.AuditLog("", 0)
 			if len(all) != 3 {
 				t.Fatalf("expected 3 entries, got %d", len(all))
 			}
@@ -252,7 +380,7 @@ func TestAudit_AppendsAndTailsByLimit(t *testing.T) {
 				t.Error("expected timestamp set")
 			}
 
-			last2 := m.AuditLog(2)
+			last2 := m.AuditLog("", 2)
 			if len(last2) != 2 || last2[0].Action != "job_claimed" || last2[1].Action != "job_completed" {
 				t.Errorf("limit did not return the newest 2 in order: %+v", last2)
 			}
@@ -274,7 +402,7 @@ func TestAudit_SurvivesReopen(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer second.Close()
-	if entries := second.AuditLog(0); len(entries) != 1 || entries[0].Action != "job_created" {
+	if entries := second.AuditLog("", 0); len(entries) != 1 || entries[0].Action != "job_created" {
 		t.Errorf("audit entry did not survive reopen: %+v", entries)
 	}
 }

@@ -169,7 +169,7 @@ func TestHeartbeat(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
 	}
-	if len(st.Runners()) != 1 {
+	if len(st.Runners(defaultTenant)) != 1 {
 		t.Errorf("expected runner registered")
 	}
 }
@@ -298,7 +298,7 @@ func TestJobs_UploadMultipart(t *testing.T) {
 	buf.WriteString("--" + boundary + "\r\n")
 	buf.WriteString("Content-Disposition: form-data; name=\"file\"; filename=\"result.json\"\r\n")
 	buf.WriteString("Content-Type: application/json\r\n\r\n")
-	buf.WriteString(`{"findings":[]}`)
+	buf.WriteString(`{"executions":[{"headers":{"X-Request-Id":"synthetic-private-header"}}],"findings":[]}`)
 	buf.WriteString("\r\n--" + boundary + "--\r\n")
 
 	r := httptest.NewRequest(http.MethodPost, "/jobs/"+job.ID+"/upload", &buf)
@@ -309,8 +309,38 @@ func TestJobs_UploadMultipart(t *testing.T) {
 		t.Fatalf("multipart upload: expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 	got, _ := storeGet(h, job.ID)
-	if string(got.Result) != `{"findings":[]}` {
-		t.Errorf("multipart result not stored: %s", got.Result)
+	if string(got.Result) != `{"executions":[{"headers":{"X-Request-Id":"[redacted]"}}],"findings":[]}` {
+		t.Errorf("multipart result still contains header values: %s", got.Result)
+	}
+}
+
+func TestJobs_UploadRejectsOversize(t *testing.T) {
+	h, _ := newJobHandler("")
+	job := createJob(t, h, "")
+	do(h, http.MethodPost, "/jobs/"+job.ID+"/claim", "", "")
+	const start = "--BOUND\r\nContent-Disposition: form-data; name=\"file\"; filename=\"result.json\"\r\n\r\n"
+	const end = "\r\n--BOUND--\r\n"
+	for _, tc := range []struct {
+		name, contentType string
+		body              io.Reader
+	}{
+		{"raw JSON", "application/json", strings.NewReader("{}" + strings.Repeat(" ", maxUploadBytes))},
+		{"file", "multipart/form-data; boundary=BOUND", io.MultiReader(strings.NewReader(start), strings.NewReader("{}"+strings.Repeat(" ", maxUploadBytes)), strings.NewReader(end))},
+		{"epilogue", "multipart/form-data; boundary=BOUND", io.MultiReader(strings.NewReader(start+"{}"+end), strings.NewReader(strings.Repeat("x", maxMultipartBodyBytes)))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/jobs/"+job.ID+"/upload", tc.body)
+			r.ContentLength = -1
+			r.Header.Set("Content-Type", tc.contentType)
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, r)
+			if rr.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("upload = %d, want 413: %s", rr.Code, rr.Body.String())
+			}
+			if got, _ := storeGet(h, job.ID); len(got.Result) != 0 {
+				t.Fatal("oversize upload changed the stored result")
+			}
+		})
 	}
 }
 

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"maps"
 
 	"github.com/VardrSec/vardrgate/internal/model"
 )
@@ -31,7 +30,7 @@ func checkpointResult(tc model.AuthorizationTestCase, preflight []model.Prefligh
 		if tc.WriteVerification != nil && a.Decision != model.AssessmentSkipped {
 			a.Decision, a.Source, a.Reason, a.WriteVerification = model.AssessmentInconclusive, "none", "execution_in_progress", "inconclusive"
 		}
-		ex.Body, ex.Headers = nil, maps.Clone(ex.Headers)
+		ex.Body, ex.Headers = nil, model.HeaderPresence(ex.Headers)
 		if ex.ResponseProfile != nil {
 			profile := *ex.ResponseProfile
 			profile.Fields = append([]string(nil), profile.Fields...)

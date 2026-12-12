@@ -51,7 +51,7 @@ func TestResolveHost(t *testing.T) {
 		{env: "", want: "127.0.0.1"},
 		{env: "0.0.0.0", want: "0.0.0.0"},
 		{env: "::1", want: "::1"},
-		{env: "localhost", want: "localhost"},
+		{env: "localhost", want: "127.0.0.1"},
 		{env: "example.com", wantErr: true},
 		{env: "127.0.0.1:8080", wantErr: true},
 	}
@@ -70,7 +70,7 @@ func TestResolveHost(t *testing.T) {
 }
 
 func TestIsLoopback(t *testing.T) {
-	for host, want := range map[string]bool{"127.0.0.1": true, "::1": true, "localhost": true, "0.0.0.0": false, "10.0.0.5": false} {
+	for host, want := range map[string]bool{"127.0.0.1": true, "::1": true, "0.0.0.0": false, "10.0.0.5": false} {
 		if got := isLoopback(host); got != want {
 			t.Errorf("isLoopback(%q) = %v, want %v", host, got, want)
 		}
@@ -175,19 +175,21 @@ func TestServeAPIKeyStartup(t *testing.T) {
 	const storeError = "failed to open job store"
 	const malformed = "invalid API key configuration"
 	const required = "non-loopback bind requires"
-	for _, tt := range []struct{ name, host, producer, runner, legacy, want string }{
-		{"malformed on loopback", "localhost", "secret-broken", "a:secret-runner", "", malformed},
-		{"legacy shared key", "localhost", "", "", "secret-single", malformed},
-		{"cross role shared key", "localhost", "a:secret-shared", "a:secret-shared", "", "a bearer key may be assigned"},
-		{"default loopback", "", "", "", "", storeError},
-		{"IPv4 loopback", "127.0.0.2", "", "", "", storeError},
-		{"IPv6 loopback", "::1", "", "", "", storeError},
-		{"localhost", "localhost", "", "", "", storeError},
-		{"IPv4 wildcard", "0.0.0.0", "", "", "", required},
-		{"IPv6 wildcard", "::", "", "", "", required},
-		{"specific non-loopback", "192.0.2.1", "", "", "", required},
-		{"separate role keys", "0.0.0.0", "default:secret-producer", "default:secret-runner", "", storeError},
-		{"multi-tenant keys", "::", "a:secret-pa,b:secret-pb", "a:secret-ra,b:secret-rb", "", storeError},
+	const tlsRequired = "TLS requires both"
+	for _, tt := range []struct{ name, host, producer, runner, legacy, cert, key, want string }{
+		{name: "malformed on loopback", host: "localhost", producer: "secret-broken", runner: "a:secret-runner", want: malformed},
+		{name: "legacy shared key", host: "localhost", legacy: "secret-single", want: malformed},
+		{name: "cross role shared key", host: "localhost", producer: "a:secret-shared", runner: "a:secret-shared", want: "a bearer key may be assigned"},
+		{name: "default loopback", want: storeError},
+		{name: "IPv4 loopback", host: "127.0.0.2", want: storeError},
+		{name: "IPv6 loopback", host: "::1", want: storeError},
+		{name: "localhost", host: "localhost", want: storeError},
+		{name: "IPv4 wildcard", host: "0.0.0.0", want: required},
+		{name: "IPv6 wildcard", host: "::", want: required},
+		{name: "specific non-loopback", host: "192.0.2.1", want: required},
+		{name: "separate role keys require TLS", host: "0.0.0.0", producer: "default:secret-producer", runner: "default:secret-runner", want: tlsRequired},
+		{name: "partial TLS on loopback", host: "localhost", cert: "cert.pem", want: tlsRequired},
+		{name: "TLS with multi-tenant keys", host: "::", producer: "a:secret-pa,b:secret-pb", runner: "a:secret-ra,b:secret-rb", cert: "cert.pem", key: "key.pem", want: storeError},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("PORT", "")
@@ -197,6 +199,8 @@ func TestServeAPIKeyStartup(t *testing.T) {
 			t.Setenv("VARDRGATE_API_KEY", tt.legacy)
 			t.Setenv("VARDRGATE_PRODUCER_KEYS", tt.producer)
 			t.Setenv("VARDRGATE_RUNNER_KEYS", tt.runner)
+			t.Setenv("VARDRGATE_TLS_CERT", tt.cert)
+			t.Setenv("VARDRGATE_TLS_KEY", tt.key)
 			t.Setenv("VARDRGATE_DB", db)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()

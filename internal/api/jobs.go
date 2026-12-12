@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,8 +12,10 @@ import (
 	"github.com/VardrSec/vardrgate/internal/store"
 )
 
-// maxUploadBytes caps a job result upload.
-const maxUploadBytes = 10 << 20 // 10 MB
+const (
+	maxUploadBytes        = 10 << 20 // 10 MiB per result
+	maxMultipartBodyBytes = maxUploadBytes + 64<<10
+)
 
 // handleCreateJob enqueues a new job for runners to poll.
 func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +43,10 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Config:       req.Config,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			h.writeMutationError(w, err)
+			return
+		}
 		h.writeError(w, codeValidationFailed, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
@@ -178,6 +185,8 @@ func (h *Handler) writeMutationError(w http.ResponseWriter, err error) {
 		h.writeError(w, codeConflict, "job claim lease expired; operator review required", http.StatusConflict)
 	case store.ErrInvalidState:
 		h.writeError(w, codeConflict, "job is not active", http.StatusConflict)
+	case store.ErrQuotaExceeded:
+		h.writeError(w, "storage_quota_exceeded", err.Error(), http.StatusTooManyRequests)
 	default:
 		h.writeError(w, codeValidationFailed, err.Error(), http.StatusInternalServerError)
 	}
@@ -216,26 +225,47 @@ func (h *Handler) handleJobUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result []byte
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+	isMultipart := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/")
+	limit := int64(maxUploadBytes)
+	if isMultipart {
+		limit = maxMultipartBodyBytes
+	}
+	if r.ContentLength > limit {
+		h.writeUploadError(w, &http.MaxBytesError{Limit: limit})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if isMultipart {
 		if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
-			h.writeError(w, codeInvalidJSON, "invalid multipart upload", http.StatusBadRequest)
+			h.writeUploadError(w, err)
 			return
 		}
-		file, _, err := r.FormFile("file")
+		defer r.MultipartForm.RemoveAll()
+		// ParseMultipartForm stops at the final boundary. Count the epilogue
+		// too, including when the client did not send a Content-Length.
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			h.writeUploadError(w, err)
+			return
+		}
+		file, header, err := r.FormFile("file")
 		if err != nil {
 			h.writeError(w, codeValidationFailed, "missing file field", http.StatusUnprocessableEntity)
 			return
 		}
 		defer file.Close()
-		result, err = io.ReadAll(io.LimitReader(file, maxUploadBytes))
+		if header.Size > maxUploadBytes {
+			h.writeUploadError(w, &http.MaxBytesError{Limit: maxUploadBytes})
+			return
+		}
+		result, err = io.ReadAll(file)
 		if err != nil {
-			h.writeError(w, codeInvalidJSON, "cannot read upload", http.StatusBadRequest)
+			h.writeUploadError(w, err)
 			return
 		}
 	} else {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxUploadBytes))
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			h.writeError(w, codeInvalidJSON, "cannot read body", http.StatusBadRequest)
+			h.writeUploadError(w, err)
 			return
 		}
 		result = body
@@ -253,6 +283,15 @@ func (h *Handler) handleJobUpload(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (h *Handler) writeUploadError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
+		h.writeError(w, codeBodyTooLarge, "result upload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	h.writeError(w, codeInvalidJSON, "invalid result upload", http.StatusBadRequest)
+}
+
 // handleHeartbeat records a runner's reported status and capabilities.
 func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -268,12 +307,16 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, codeValidationFailed, "hostname is required", http.StatusUnprocessableEntity)
 		return
 	}
-	h.store.Heartbeat(store.RunnerInfo{
+	if err := h.store.Heartbeat(store.RunnerInfo{
+		Tenant:   h.tenant(r),
 		Hostname: req.Hostname,
 		Version:  req.Version,
 		OS:       req.OS,
 		Tools:    req.Tools,
-	})
+	}); err != nil {
+		h.writeMutationError(w, err)
+		return
+	}
 	h.audit(r, "runner_heartbeat", "", req.Hostname)
 	h.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -287,17 +330,9 @@ func (h *Handler) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	// Fetch the full log and filter to the caller's tenant, then apply the limit
-	// so the count is meaningful within the tenant's own timeline.
-	tenant := h.tenant(r)
-	entries := []store.AuditEntry{}
-	for _, e := range h.store.AuditLog(0) {
-		if e.Tenant == tenant {
-			entries = append(entries, e)
-		}
-	}
-	if limit > 0 && len(entries) > limit {
-		entries = entries[len(entries)-limit:]
+	entries := h.store.AuditLog(h.tenant(r), limit)
+	if entries == nil {
+		entries = []store.AuditEntry{}
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"audit": entries})
 }

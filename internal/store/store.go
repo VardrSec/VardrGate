@@ -36,6 +36,16 @@ var (
 	ErrClaimMismatch  = errors.New("job belongs to another runner")
 	ErrLeaseExpired   = errors.New("job claim lease expired")
 	ErrInvalidState   = errors.New("job is not active")
+	ErrQuotaExceeded  = errors.New("storage quota exceeded")
+)
+
+const (
+	maxJobsPerTenant    = 128
+	maxEventsPerJob     = 256
+	maxEventBytes       = 16 << 10
+	maxRunnersPerTenant = 64
+	maxAuditPerTenant   = 4096
+	retentionPeriod     = 30 * 24 * time.Hour
 )
 
 // A lease bounds how long an absent runner may continue changing a job. Expiry
@@ -70,6 +80,7 @@ type Job struct {
 
 // RunnerInfo is the last-reported status of a runner (from heartbeats).
 type RunnerInfo struct {
+	Tenant   string    `json:"tenant,omitempty"`
 	Hostname string    `json:"hostname"`
 	Version  string    `json:"version,omitempty"`
 	OS       string    `json:"os,omitempty"`
@@ -77,8 +88,8 @@ type RunnerInfo struct {
 	LastSeen time.Time `json:"last_seen"`
 }
 
-// AuditEntry is one append-only record of a significant queue action. The audit
-// log is who-did-what-when evidence for enterprise review; it is never mutated.
+// AuditEntry is one record of a significant queue action. Entries are immutable
+// while retained.
 type AuditEntry struct {
 	At     time.Time `json:"at"`
 	Tenant string    `json:"tenant,omitempty"`
@@ -98,10 +109,11 @@ type Store interface {
 	AppendEvent(id, runner string, ev Event) error
 	SetResult(id, runner string, result json.RawMessage) error
 	Complete(id, runner, status, errMsg string) error
-	Heartbeat(info RunnerInfo)
-	Runners() []RunnerInfo
+	Heartbeat(info RunnerInfo) error
+	Runners(tenant string) []RunnerInfo
 	Audit(entry AuditEntry)
-	AuditLog(limit int) []AuditEntry
+	AuditLog(tenant string, limit int) []AuditEntry
+	Prune() error
 }
 
 // Memory is a thread-safe in-memory Store. It is the default backend until a
@@ -109,8 +121,8 @@ type Store interface {
 type Memory struct {
 	mu      sync.Mutex
 	jobs    map[string]*Job
-	runners map[string]RunnerInfo
-	audit   []AuditEntry
+	runners map[string]map[string]RunnerInfo
+	audit   map[string][]AuditEntry
 	now     func() time.Time
 }
 
@@ -118,7 +130,8 @@ type Memory struct {
 func NewMemory() *Memory {
 	return &Memory{
 		jobs:    make(map[string]*Job),
-		runners: make(map[string]RunnerInfo),
+		runners: make(map[string]map[string]RunnerInfo),
+		audit:   make(map[string][]AuditEntry),
 		now:     func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -134,6 +147,16 @@ func (m *Memory) Create(job Job) (Job, error) {
 		return Job{}, errors.New("job id already exists")
 	}
 	now := m.now()
+	m.pruneJobs(now)
+	count := 0
+	for _, existing := range m.jobs {
+		if existing.Tenant == job.Tenant {
+			count++
+		}
+	}
+	if count >= maxJobsPerTenant {
+		return Job{}, ErrQuotaExceeded
+	}
 	job.Status = StatusPending
 	job.ClaimedBy = ""
 	job.LeaseUntil = time.Time{}
@@ -227,11 +250,17 @@ func (m *Memory) AppendEvent(id, runner string, ev Event) error {
 	if err := claimActive(j, runner, now); err != nil {
 		return err
 	}
+	return appendEvent(j, ev, now)
+}
+
+func appendEvent(j *Job, ev Event, now time.Time) error {
+	if len(j.Events) >= maxEventsPerJob || len(ev.Kind)+len(ev.Text) > maxEventBytes {
+		return ErrQuotaExceeded
+	}
 	if ev.At.IsZero() {
 		ev.At = now
 	}
 	j.Events = append(j.Events, ev)
-	// A "running" event advances a claimed job's status for observability.
 	if ev.Kind == "running" && j.Status == StatusClaimed {
 		j.Status = StatusRunning
 	}
@@ -249,7 +278,7 @@ func (m *Memory) SetResult(id, runner string, result json.RawMessage) error {
 	if err := claimActive(j, runner, m.now()); err != nil {
 		return err
 	}
-	j.Result = result
+	j.Result = withoutResponseHeaderValues(result)
 	j.UpdatedAt = m.now()
 	return nil
 }
@@ -274,20 +303,41 @@ func (m *Memory) Complete(id, runner, status, errMsg string) error {
 	return nil
 }
 
-func (m *Memory) Heartbeat(info RunnerInfo) {
+func (m *Memory) Heartbeat(info RunnerInfo) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if info.LastSeen.IsZero() {
 		info.LastSeen = m.now()
 	}
-	m.runners[info.Hostname] = info
+	if _, err := encodeHeartbeat(info); err != nil {
+		return err
+	}
+	runners := m.runners[info.Tenant]
+	if runners == nil {
+		runners = make(map[string]RunnerInfo)
+		m.runners[info.Tenant] = runners
+	}
+	if _, exists := runners[info.Hostname]; !exists && len(runners) >= maxRunnersPerTenant {
+		return ErrQuotaExceeded
+	}
+	runners[info.Hostname] = info
+	return nil
 }
 
-func (m *Memory) Runners() []RunnerInfo {
+func encodeHeartbeat(info RunnerInfo) ([]byte, error) {
+	data, err := json.Marshal(info)
+	if len(data) > maxEventBytes {
+		return nil, ErrQuotaExceeded
+	}
+	return data, err
+}
+
+func (m *Memory) Runners(tenant string) []RunnerInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]RunnerInfo, 0, len(m.runners))
-	for _, r := range m.runners {
+	runners := m.runners[tenant]
+	out := make([]RunnerInfo, 0, len(runners))
+	for _, r := range runners {
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Hostname < out[k].Hostname })
@@ -300,13 +350,68 @@ func (m *Memory) Audit(entry AuditEntry) {
 	if entry.At.IsZero() {
 		entry.At = m.now()
 	}
-	m.audit = append(m.audit, entry)
+	entry = boundAuditEntry(entry)
+	entries := m.audit[entry.Tenant]
+	if len(entries) == maxAuditPerTenant {
+		copy(entries, entries[1:])
+		entries = entries[:len(entries)-1]
+	}
+	m.audit[entry.Tenant] = append(entries, entry)
 }
 
-func (m *Memory) AuditLog(limit int) []AuditEntry {
+func (m *Memory) AuditLog(tenant string, limit int) []AuditEntry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return tailEntries(m.audit, limit)
+	return tailEntries(m.audit[tenant], limit)
+}
+
+func boundAuditEntry(entry AuditEntry) AuditEntry {
+	if len(entry.Detail) > maxEventBytes {
+		entry.Detail = "[detail too large]"
+	}
+	return entry
+}
+
+func (m *Memory) Prune() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	m.pruneJobs(now)
+	cutoff := now.Add(-retentionPeriod)
+	for tenant, runners := range m.runners {
+		for hostname, runner := range runners {
+			if runner.LastSeen.Before(cutoff) {
+				delete(runners, hostname)
+			}
+		}
+		if len(runners) == 0 {
+			delete(m.runners, tenant)
+		}
+	}
+	for tenant, entries := range m.audit {
+		kept := entries[:0]
+		for _, entry := range entries {
+			if !entry.At.Before(cutoff) {
+				kept = append(kept, entry)
+			}
+		}
+		clear(entries[len(kept):])
+		if len(kept) == 0 {
+			delete(m.audit, tenant)
+		} else {
+			m.audit[tenant] = kept
+		}
+	}
+	return nil
+}
+
+func (m *Memory) pruneJobs(now time.Time) {
+	cutoff := now.Add(-retentionPeriod)
+	for id, job := range m.jobs {
+		if (job.Status == StatusDone || job.Status == StatusFailed) && job.UpdatedAt.Before(cutoff) {
+			delete(m.jobs, id)
+		}
+	}
 }
 
 // tailEntries returns the most recent limit entries (oldest→newest). limit <= 0

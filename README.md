@@ -206,7 +206,7 @@ steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
   - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
     with:
-      go-version: "1.27.4"
+      go-version: "1.27.5"
   - name: Build vardrgate at the reviewed revision
     shell: bash
     run: |
@@ -601,7 +601,9 @@ Environment variables (serve mode):
 
 | Variable | Default | Description |
 |---|---|---|
-| `VARDRGATE_HOST` | `127.0.0.1` | Listening address (an IP or `localhost`). Set `0.0.0.0` or `::` to listen on every interface, with API keys configured. |
+| `VARDRGATE_HOST` | `127.0.0.1` | Listening address (an IP or `localhost`, which binds to `127.0.0.1`). Non-loopback addresses require API keys and TLS. |
+| `VARDRGATE_TLS_CERT` | unset | PEM certificate chain for HTTPS serving. Set together with `VARDRGATE_TLS_KEY`. |
+| `VARDRGATE_TLS_KEY` | unset | PEM private key for HTTPS serving. Set together with `VARDRGATE_TLS_CERT`. |
 | `PORT` | `8080` | Listening port (1–65535) |
 | `ALLOW_PRIVATE_TARGETS` | `false` | Permit loopback and RFC-1918 targets. Enable only for local lab testing. |
 | `VARDRGATE_PRODUCER_KEYS` | _(unset)_ | Producer bearers, for example `"default:producer-key,tenant-b:other-producer"`, for job creation and audit reads. |
@@ -626,7 +628,18 @@ uses VardrMap's separate queue and launches the Gate binary locally.
 | `POST /jobs/{id}/events` | Stream a lifecycle event |
 | `POST /jobs/{id}/upload` | Upload the sanitized result JSON |
 | `POST /runner/heartbeat` | Report runner status and capabilities |
-| `GET /audit` | Append-only audit trail of queue actions (`?limit=N`) |
+| `GET /audit` | Retained audit trail of queue actions (`?limit=N`) |
+
+Results may be up to 10 MiB. Multipart requests have an additional 64 KiB
+allowance for framing. Oversized requests or files return HTTP 413. Result
+headers retain their names with values redacted, including in older SQLite
+results when the database is reopened.
+
+Each tenant can retain 128 jobs, 64 runner heartbeats, and the latest 4,096
+audit entries. A job can retain 256 events up to 16 KiB each. A new job, event,
+or heartbeat that exceeds its limit returns HTTP 429. Completed and failed
+jobs, heartbeats, and audit entries expire after 30 days. Pending, claimed,
+and running jobs are preserved even after a claim lease expires.
 
 When keys are configured, both role-specific sets are required for every tenant.
 The old shared `VARDRGATE_API_KEY` and `VARDRGATE_API_KEYS` settings now fail
