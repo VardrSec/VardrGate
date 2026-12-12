@@ -42,6 +42,12 @@ func serve() {
 		log.Error("non-loopback bind requires VARDRGATE_PRODUCER_KEYS and VARDRGATE_RUNNER_KEYS")
 		os.Exit(exitUsage)
 	}
+	certFile := os.Getenv("VARDRGATE_TLS_CERT")
+	keyFile := os.Getenv("VARDRGATE_TLS_KEY")
+	if (certFile == "") != (keyFile == "") || (certFile == "" && !isLoopback(host)) {
+		log.Error("TLS requires both VARDRGATE_TLS_CERT and VARDRGATE_TLS_KEY; non-loopback binds require TLS")
+		os.Exit(exitUsage)
+	}
 
 	allowPrivate, err := resolveAllowPrivateTargets()
 	if err != nil {
@@ -67,6 +73,10 @@ func serve() {
 		os.Exit(exitUsage)
 	}
 	defer closeStore()
+	if err := st.Prune(); err != nil {
+		log.Error("failed to prune job store", "error", err)
+		os.Exit(exitUsage)
+	}
 
 	handler := api.New(log, eng, st, keys)
 
@@ -84,13 +94,29 @@ func serve() {
 
 	go func() {
 		log.Info("server starting", "addr", srv.Addr, "version", versionString())
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if certFile != "" {
+			err = srv.ListenAndServeTLS(certFile, keyFile)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server error", "error", err)
 			os.Exit(exitUsage)
 		}
 	}()
 
-	<-ctx.Done()
+	retention := time.NewTicker(time.Hour)
+	defer retention.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-retention.C:
+			if err := st.Prune(); err != nil {
+				log.Error("failed to prune job store", "error", err)
+			}
+		}
+	}
 	stop()
 	log.Info("shutting down")
 
@@ -119,22 +145,19 @@ func resolvePort() (int, error) {
 
 // resolveHost returns the address to listen on: VARDRGATE_HOST, or loopback
 // when unset, so a bare `vardrgate` is reachable only from this machine. Set it
-// to 0.0.0.0 (or ::) to listen on every interface, together with API keys.
+// to 0.0.0.0 (or ::) to listen on every interface, with API keys and TLS.
 func resolveHost() (string, error) {
 	raw := os.Getenv("VARDRGATE_HOST")
-	if raw == "" {
+	if raw == "" || raw == "localhost" {
 		return "127.0.0.1", nil
 	}
-	if raw != "localhost" && net.ParseIP(raw) == nil {
+	if net.ParseIP(raw) == nil {
 		return "", fmt.Errorf("VARDRGATE_HOST must be an IP address or localhost, got %q", raw)
 	}
 	return raw, nil
 }
 
 func isLoopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }

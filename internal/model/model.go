@@ -303,6 +303,18 @@ type ExecutionResult struct {
 	ResponseProfile *ResponseProfile   `json:"response_profile,omitempty"`
 }
 
+// HeaderPresence preserves selected header names without retaining target-controlled values.
+func HeaderPresence(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	presence := make(map[string]string, len(headers))
+	for name := range headers {
+		presence[name] = "[redacted]"
+	}
+	return presence
+}
+
 // ResponseProfile is a value-free description of a retained response body.
 // It lets control planes compare API shape across identities without receiving
 // the body or a reversible hash of its values.
