@@ -22,6 +22,7 @@ import (
 	"github.com/VardrSec/vardrgate/internal/policy"
 	"github.com/VardrSec/vardrgate/internal/report"
 	"github.com/VardrSec/vardrgate/internal/requestguard"
+	"github.com/VardrSec/vardrgate/internal/responsebudget"
 	"github.com/VardrSec/vardrgate/internal/secretref"
 	"github.com/VardrSec/vardrgate/internal/suite"
 )
@@ -171,7 +172,8 @@ Flags:
 	allowMutating := fs.Bool("allow-mutating", false, "confirm that replaying an unsafe method (POST/PUT/PATCH/DELETE) once per identity is intended")
 	requirePreflight := fs.Bool("require-identity-preflight", false, "require at least one declared identity preflight (Runner compatibility guard)")
 	strictPreflight := fs.Bool("strict-identity-preflight", false, "require principal preflight for every assessed credentialed identity")
-	literalJob := fs.Bool("literal-job", false, "use the job envelope exactly as written, without ${VAR} expansion (--job only; for callers that resolve credentials themselves)")
+	allowEnv := fs.Bool("allow-env", false, "expand environment references in trusted input definitions")
+	literalJob := fs.Bool("literal-job", false, "assert that the job envelope is literal (--job only; required for managed execution)")
 	guardPath := fs.String("request-guard", "", "NM-1 fixed-request projection (--job --literal-job only; permission is validated by Runner)")
 	timeout := fs.Duration("timeout", 0, "per-request timeout (--cases only; 0 uses the client default)")
 	if err := fs.Parse(args); err != nil {
@@ -182,6 +184,9 @@ Flags:
 	}
 	if *literalJob && *jobPath == "" {
 		return errors.New("--literal-job requires --job")
+	}
+	if *literalJob && *allowEnv {
+		return errors.New("--allow-env cannot be combined with --literal-job")
 	}
 	if *guardPath != "" && (*jobPath == "" || !*literalJob || *allowMutating || flagProvided(fs, "strict-identity-preflight")) {
 		return errors.New("--request-guard requires an unchanged literal job and no execution overrides")
@@ -202,9 +207,9 @@ Flags:
 	)
 
 	if *jobPath != "" {
-		load := job.Load
-		if *literalJob {
-			load = job.LoadLiteral
+		load := job.LoadLiteral
+		if *allowEnv {
+			load = job.Load
 		}
 		env, err := load(*jobPath)
 		if err != nil {
@@ -279,7 +284,7 @@ Flags:
 		// VardrRunner already uploads.
 		payload = res
 	} else {
-		cases, digests, err := loadCasesWithDigests(*casesPath)
+		cases, digests, err := loadCasesWithDigests(*casesPath, *allowEnv)
 		if err != nil {
 			return err
 		}
@@ -305,8 +310,9 @@ Flags:
 		}
 		cfg := client.Config{AllowPrivateTargets: *allowPrivate, Timeout: *timeout}
 		eng := engine.New(client.NewWithConfig(nil, cfg))
+		ctx := responsebudget.With(context.Background(), responsebudget.SuiteBytes)
 		for _, tc := range cases {
-			res, err := eng.Run(context.Background(), tc)
+			res, err := eng.Run(ctx, tc)
 			if err != nil {
 				return runError(fmt.Errorf("case %q: %w", tc.ID, err))
 			}
@@ -386,6 +392,7 @@ Flags:
 	tenant := fs.String("tenant", "", "tenant the target object belongs to; enables cross_tenant_access without reading it from the response")
 	allowMutating := fs.Bool("allow-mutating", false, "confirm that replaying an unsafe method (POST/PUT/PATCH/DELETE) once per identity is intended")
 	caseID := fs.String("id", "", "test case id (default: derived from the endpoint)")
+	allowEnv := fs.Bool("allow-env", false, "expand environment references in trusted policy and identity files")
 	strictPreflight := fs.Bool("strict-identity-preflight", false, "require principal preflight for every assessed credentialed identity")
 	var out outputs
 	var failOn string
@@ -439,7 +446,7 @@ Flags:
 		if flagProvided(fs, "strict-identity-preflight") {
 			strictOverride = strictPreflight
 		}
-		cases, err = s.Compile(filepath.Dir(*suitePath), suite.Options{BaseOverride: *baseURL, AllowMutating: *allowMutating, RequireIdentityPreflight: strictOverride})
+		cases, err = s.Compile(filepath.Dir(*suitePath), suite.Options{BaseOverride: *baseURL, AllowMutating: *allowMutating, RequireIdentityPreflight: strictOverride, LiteralEnvironment: !*allowEnv})
 		if err != nil {
 			return err
 		}
@@ -451,6 +458,7 @@ Flags:
 		}
 		var tc model.AuthorizationTestCase
 		tc, missingRoles, err = compilePolicy(*policyPath, *identitiesPath, policy.Bindings{
+			LiteralEnvironment:       !*allowEnv,
 			RequireIdentityPreflight: *strictPreflight,
 			TestCaseID:               *caseID,
 			BaseURL:                  *baseURL,
@@ -491,8 +499,9 @@ Flags:
 	eng := engine.New(client.NewWithConfig(nil, cfg))
 	results := make([]engine.Result, 0, len(cases))
 	reported := make([]report.Case, 0, len(cases))
+	ctx := responsebudget.With(context.Background(), responsebudget.SuiteBytes)
 	for _, c := range cases {
-		res, err := eng.Run(context.Background(), c.TestCase)
+		res, err := eng.Run(ctx, c.TestCase)
 		if err != nil {
 			if *suitePath == "" {
 				return runError(fmt.Errorf("case %q: %w", c.TestCase.ID, err))
@@ -532,7 +541,11 @@ func compilePolicy(policyPath, identitiesPath string, b policy.Bindings) (model.
 	if err != nil {
 		return model.AuthorizationTestCase{}, nil, err
 	}
-	b.Identities, err = policy.LoadIdentities(identitiesPath)
+	loadIdentities := policy.LoadIdentities
+	if b.LiteralEnvironment {
+		loadIdentities = policy.LoadLiteralIdentities
+	}
+	b.Identities, err = loadIdentities(identitiesPath)
 	if err != nil {
 		return model.AuthorizationTestCase{}, nil, err
 	}
@@ -764,8 +777,16 @@ func plural(n int, singular, plural string) string {
 // empty credentials; discovering that one case at a time, after each partial
 // run, is the wrong way to find out. hint, when set, is appended to the error.
 func validateSuite(cases []model.AuthorizationTestCase, hint string) error {
+	if len(cases) > 128 {
+		return errors.New("suite exceeds the 128-case limit")
+	}
 	var problems []string
+	var dispatches int
 	for i, tc := range cases {
+		dispatches += engine.DispatchBudget(tc)
+		if dispatches > 512 {
+			return errors.New("suite exceeds the aggregate request budget")
+		}
 		if err := engine.Validate(tc); err != nil {
 			label := tc.ID
 			if label == "" {
@@ -791,11 +812,11 @@ const genScaffoldHint = "Cases from `vardrgate gen` require review — confirm e
 // loadCases reads a JSON array of test cases, also accepting a single object so
 // a hand-written case does not have to be wrapped in brackets.
 func loadCases(path string) ([]model.AuthorizationTestCase, error) {
-	cases, _, err := loadCasesWithDigests(path)
+	cases, _, err := loadCasesWithDigests(path, true)
 	return cases, err
 }
 
-func loadCasesWithDigests(path string) ([]model.AuthorizationTestCase, map[string]string, error) {
+func loadCasesWithDigests(path string, allowEnv bool) ([]model.AuthorizationTestCase, map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read cases: %w", err)
@@ -804,11 +825,11 @@ func loadCasesWithDigests(path string) ([]model.AuthorizationTestCase, map[strin
 	if err != nil {
 		return nil, nil, err
 	}
-	// `gen` writes ${VAR} placeholders into credential values; resolve them here
-	// so a generated suite runs straight from the repository it lives in.
-	for i := range cases {
-		if err := secretref.ExpandCase(&cases[i]); err != nil {
-			return nil, nil, fmt.Errorf("case %q: %w", cases[i].ID, err)
+	if allowEnv {
+		for i := range cases {
+			if err := secretref.ExpandCase(&cases[i]); err != nil {
+				return nil, nil, fmt.Errorf("case %q: %w", cases[i].ID, err)
+			}
 		}
 	}
 	return cases, digests, nil

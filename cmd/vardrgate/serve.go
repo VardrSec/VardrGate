@@ -78,7 +78,10 @@ func serve() {
 		os.Exit(exitUsage)
 	}
 
-	handler := api.New(log, eng, st, keys)
+	var handler http.Handler = api.New(log, eng, st, keys)
+	if len(keys) == 0 {
+		handler = localAuthorityOnly(handler)
+	}
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(host, strconv.Itoa(port)),
@@ -146,6 +149,20 @@ func resolvePort() (int, error) {
 // resolveHost returns the address to listen on: VARDRGATE_HOST, or loopback
 // when unset, so a bare `vardrgate` is reachable only from this machine. Set it
 // to 0.0.0.0 (or ::) to listen on every interface, with API keys and TLS.
+func localAuthorityOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		if !isLoopback(strings.Trim(host, "[]")) {
+			http.Error(w, "local Host required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func resolveHost() (string, error) {
 	raw := os.Getenv("VARDRGATE_HOST")
 	if raw == "" || raw == "localhost" {

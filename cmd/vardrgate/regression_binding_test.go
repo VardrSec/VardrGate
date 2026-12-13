@@ -88,12 +88,12 @@ func TestRegressionRequiresExactInputAndRelevantFinding(t *testing.T) {
 func TestInputDigestUsesOnlyUnresolvedPortableSource(t *testing.T) {
 	t.Setenv("DIGEST_TOKEN", "resolved-token-one")
 	path := writeTemp(t, "cases.json", `{"id":"x","identities":[{"id":"peer","credential":{"type":"bearer","value":"${DIGEST_TOKEN}"}}],"expected_access":[{"identity_id":"peer","decision":"deny"}]}`)
-	first, a, err := loadCasesWithDigests(path)
+	first, a, err := loadCasesWithDigests(path, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DIGEST_TOKEN", "resolved-token-two")
-	second, b, err := loadCasesWithDigests(path)
+	second, b, err := loadCasesWithDigests(path, true)
 	if err != nil {
 		t.Fatal(err)
 	}

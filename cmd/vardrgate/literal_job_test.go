@@ -75,7 +75,7 @@ func TestRun_LiteralJobSendsTheEnvelopeAsWritten(t *testing.T) {
 	}
 }
 
-func TestRun_JobWithoutLiteralFlagStillExpands(t *testing.T) {
+func TestRun_TrustedJobExpandsOnlyWithOptIn(t *testing.T) {
 	t.Setenv("VARDRGATE_TEST_LITERAL_SECRET", "expanded")
 	var (
 		mu   sync.Mutex
@@ -90,8 +90,17 @@ func TestRun_JobWithoutLiteralFlagStillExpands(t *testing.T) {
 	defer srv.Close()
 
 	out := filepath.Join(t.TempDir(), "result.json")
-	if err := runCases([]string{"--job", writeLiteralJob(t, srv.URL), "--out", out}); err != nil {
+	path := writeLiteralJob(t, srv.URL)
+	if err := runCases([]string{"--job", path, "--out", out}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	mu.Lock()
+	if strings.Contains(auth, "expanded") {
+		t.Errorf("default job unexpectedly resolved the environment")
+	}
+	mu.Unlock()
+	if err := runCases([]string{"--job", path, "--allow-env", "--out", out}); err != nil {
+		t.Fatalf("trusted job: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()

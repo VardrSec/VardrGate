@@ -163,6 +163,16 @@ type SensitiveHit struct {
 	Tier model.SensitivityTier `json:"tier"`
 }
 
+// EvidenceField returns a built-in label that cannot contain a response key.
+func (h SensitiveHit) EvidenceField() string {
+	for _, name := range SensitiveTiers[h.Tier] {
+		if normalizeField(name) == normalizeField(h.Field) {
+			return name
+		}
+	}
+	return "declared"
+}
+
 // ScanSensitive walks a JSON body and reports every sensitive field it holds,
 // with the path to each. Field *names* and paths are recorded; values never
 // are, so a findings report cannot itself become the breach.
@@ -610,10 +620,10 @@ func Evidence(a, b model.ExecutionResult, cr model.ComparisonResult) []string {
 		ev = append(ev, fmt.Sprintf("response_schema_matches_baseline: field_overlap=%.0f%%", cr.SharedFieldRatio*100))
 	}
 	if len(cr.FieldsOnlyInA) > 0 {
-		ev = append(ev, "fields_only_in_baseline="+strings.Join(cr.FieldsOnlyInA, ","))
+		ev = append(ev, fmt.Sprintf("fields_only_in_baseline_count=%d", len(cr.FieldsOnlyInA)))
 	}
 	if len(cr.FieldsOnlyInB) > 0 {
-		ev = append(ev, "fields_only_in_compared="+strings.Join(cr.FieldsOnlyInB, ","))
+		ev = append(ev, fmt.Sprintf("fields_only_in_compared_count=%d", len(cr.FieldsOnlyInB)))
 	}
 	for _, note := range cr.Notes {
 		ev = append(ev, note)

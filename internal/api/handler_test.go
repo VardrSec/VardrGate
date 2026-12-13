@@ -122,6 +122,20 @@ func validTestCase() model.AuthorizationTestCase {
 	}
 }
 
+func TestUnauthenticatedExecutionRefusesBrowserRequests(t *testing.T) {
+	for _, header := range []string{"Origin", "Sec-Fetch-Site"} {
+		t.Run(header, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/tests/execute", strings.NewReader(validTestCaseJSON()))
+			req.Header.Set(header, "null")
+			rr := httptest.NewRecorder()
+			newTestHandler().ServeHTTP(rr, req)
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("expected 403, got %d", rr.Code)
+			}
+		})
+	}
+}
+
 func TestTestsExecute_Returns200OnSuccess(t *testing.T) {
 	h := newTestHandlerWithResponses(map[string]int{"admin": 200, "user": 403})
 	req := httptest.NewRequest(http.MethodPost, "/tests/execute", strings.NewReader(validTestCaseJSON()))

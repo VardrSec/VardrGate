@@ -26,9 +26,19 @@ var (
 	}
 
 	// IPv6 forms that carry an IPv4 destination: NAT64 (RFC 6052) and 6to4 (RFC 3056).
-	nat64     = mustCIDR("64:ff9b::/96")
-	sixToFour = mustCIDR("2002::/16")
+	nat64          = mustCIDR("64:ff9b::/96")
+	sixToFour      = mustCIDR("2002::/16")
+	unknownTunnels = []*net.IPNet{
+		mustCIDR("64:ff9b:1::/48"), // Local-use NAT64, RFC 8215.
+		mustCIDR("2001::/32"),      // Teredo.
+		mustCIDR("::/96"),          // Deprecated IPv4-compatible addresses.
+	}
 )
+
+// ErrUnclassifiedIPv6 means an otherwise public native IPv6 address could
+// carry a network-specific NAT64 destination. A dual-stack name may still
+// use its independently validated IPv4 record in the public-only profile.
+var ErrUnclassifiedIPv6 = errors.New("IPv6 target requires a trusted network")
 
 func mustCIDR(cidr string) *net.IPNet {
 	_, network, err := net.ParseCIDR(cidr)
@@ -79,9 +89,7 @@ func Check(_ context.Context, rawURL string, allowPrivate bool) error {
 // same rules when validating addresses at connect time.
 func CheckIP(ip net.IP, allowPrivate bool) error {
 	if embedded := embeddedIPv4(ip); embedded != nil {
-		if err := CheckIP(embedded, allowPrivate); err != nil {
-			return fmt.Errorf("%s carries %s: %w", ip, embedded, err)
-		}
+		return CheckIP(embedded, allowPrivate)
 	}
 	switch {
 	case ip.IsUnspecified(), thisNetwork.Contains(ip):
@@ -97,11 +105,15 @@ func CheckIP(ip net.IP, allowPrivate bool) error {
 			return nil
 		}
 		return fmt.Errorf("loopback address %s is not allowed", ip)
+	case ip.To4() == nil && inAny(ip, unknownTunnels):
+		return errors.New("unverified IPv6 translation range is not allowed")
 	case ip.IsPrivate(), inAny(ip, nonPublic):
 		if allowPrivate {
 			return nil
 		}
 		return fmt.Errorf("private-network address %s is not allowed; set AllowPrivateTargets to enable", ip)
+	case ip.To4() == nil && !allowPrivate:
+		return ErrUnclassifiedIPv6
 	}
 	return nil
 }

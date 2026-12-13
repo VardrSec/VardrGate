@@ -80,12 +80,12 @@ jobs:
         run: |
           for policy in examples/*.policy.yaml; do
             echo "Validating $policy"
-            "$RUNNER_TEMP/vardrgate" policy validate --policy "$policy" \
+            "$RUNNER_TEMP/vardrgate" policy validate --allow-env --policy "$policy" \
               --identities examples/identities.json --base "$VARDRGATE_BASE_URL" \
               --param "user_id=$VARDRGATE_OWNER_USER_ID"
           done
           echo "Validating examples/suite.yaml"
-          "$RUNNER_TEMP/vardrgate" policy validate --suite examples/suite.yaml
+          "$RUNNER_TEMP/vardrgate" policy validate --allow-env --suite examples/suite.yaml
 
       # Fails on a known vulnerability reachable from this module's code.
       - name: Vulnerability check

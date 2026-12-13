@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/VardrSec/vardrgate/internal/discover"
@@ -82,10 +81,14 @@ Flags:
 	if err := os.MkdirAll(*outDir, 0o755); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
+	output, err := os.OpenRoot(*outDir)
+	if err != nil {
+		return fmt.Errorf("open output directory: %w", err)
+	}
+	defer output.Close()
 	for _, d := range drafts {
-		path := filepath.Join(*outDir, d.Filename)
-		if err := os.WriteFile(path, []byte(d.YAML), 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", path, err)
+		if err := output.WriteFile(d.Filename, []byte(d.YAML), 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", d.Filename, err)
 		}
 	}
 	printDiscoverSummary(drafts, *outDir)

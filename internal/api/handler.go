@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/VardrSec/vardrgate/internal/engine"
 	"github.com/VardrSec/vardrgate/internal/model"
@@ -67,6 +68,7 @@ type Handler struct {
 	mux    *http.ServeMux
 	engine *engine.Engine
 	store  store.Store
+	direct chan struct{}
 	// credentials map each token to exactly one tenant and queue role. Empty
 	// disables auth for loopback development only.
 	credentials map[string]Credential
@@ -77,7 +79,7 @@ type Handler struct {
 // st backs the queue. Configured tokens carry either producer or runner role;
 // an empty map is reserved for local development. /health is always open.
 func New(log *slog.Logger, eng *engine.Engine, st store.Store, credentials map[string]Credential) *Handler {
-	h := &Handler{log: log, mux: http.NewServeMux(), engine: eng, store: st, credentials: credentials}
+	h := &Handler{log: log, mux: http.NewServeMux(), engine: eng, store: st, credentials: credentials, direct: make(chan struct{}, 2)}
 
 	h.mux.HandleFunc("/health", h.handleHealth)
 	// The executor sends requests with caller-supplied credentials to any public
@@ -104,6 +106,11 @@ func New(log *slog.Logger, eng *engine.Engine, st store.Store, credentials map[s
 // protected binds the authenticated tenant, role and stable key identity.
 func (h *Handler) protected(next http.HandlerFunc, roles ...Role) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if len(h.credentials) == 0 && (r.Header.Get("Origin") != "" ||
+			r.Header.Get("Sec-Fetch-Site") != "") {
+			h.writeError(w, codeForbidden, "browser requests require API key authentication", http.StatusForbidden)
+			return
+		}
 		caller, ok := h.resolvePrincipal(r)
 		if !ok {
 			h.writeError(w, codeUnauthorized, "missing or invalid API key", http.StatusUnauthorized)
@@ -178,6 +185,13 @@ func (h *Handler) handleTestsExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	select {
+	case h.direct <- struct{}{}:
+		defer func() { <-h.direct }()
+	default:
+		h.writeError(w, "execution_busy", "direct execution capacity is busy", http.StatusTooManyRequests)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	dec := json.NewDecoder(r.Body)
 
@@ -199,7 +213,9 @@ func (h *Handler) handleTestsExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.engine.Run(r.Context(), tc)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	result, err := h.engine.Run(ctx, tc)
 	if err != nil {
 		h.writeError(w, codeValidationFailed, err.Error(), http.StatusUnprocessableEntity)
 		return
