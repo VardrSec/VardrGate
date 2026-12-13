@@ -135,7 +135,7 @@ policies:
 ```
 
 ```sh
-vardrgate policy run --suite examples/suite.yaml --fail-on high --format text
+vardrgate policy run --allow-env --suite examples/suite.yaml --fail-on high --format text
 ```
 
 Paths are relative to the suite file, `--base` overrides `base`, and every entry
@@ -246,6 +246,9 @@ There is no implicit "latest": pin a release.
 ### Output formats
 
 `policy run` and `run` share these flags:
+
+Use `--allow-env` only for trusted definitions that intentionally reference
+environment variables. Without it, the CLI reads these definitions literally.
 
 | Flag | Writes |
 |---|---|
@@ -477,7 +480,7 @@ before execution. Each credential carries a
 those variables after reviewing the cases:
 
 ```sh
-VARDRGATE_AUTHENTICATED_TOKEN=... vardrgate run --cases cases.json --fail-on high
+VARDRGATE_AUTHENTICATED_TOKEN=... vardrgate run --allow-env --cases cases.json --fail-on high
 ```
 
 A Postman v2.1 collection works too:

@@ -68,7 +68,7 @@ func TestSavedRegressionCatchesReintroduction(t *testing.T) {
 	}
 	check := func(path string, want int) {
 		t.Helper()
-		err := runCases([]string{"--cases", path, "--out", result, "--allow-private-targets", "--fail-on", "high", "--fail-on-inconclusive"})
+		err := runCases([]string{"--cases", path, "--allow-env", "--out", result, "--allow-private-targets", "--fail-on", "high", "--fail-on-inconclusive"})
 		if want == 0 {
 			if err != nil {
 				t.Fatal(err)

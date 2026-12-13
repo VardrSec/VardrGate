@@ -295,38 +295,10 @@ func TestValidate_InvalidDecision(t *testing.T) {
 	}
 }
 
-func TestSanitizeURL_RedactsSensitiveParams(t *testing.T) {
-	cases := []struct {
-		input           string
-		sensitiveValues []string // must NOT appear in output
-		safeParam       string   // must still appear in output
-	}{
-		{
-			"https://example.com/path?api_key=secret&page=2",
-			[]string{"secret"},
-			"page=2",
-		},
-		{
-			"https://example.com/?token=abc123&limit=10",
-			[]string{"abc123"},
-			"limit=10",
-		},
-		{
-			"https://example.com/?resource_id=42",
-			nil,
-			"resource_id=42",
-		},
-	}
-	for _, c := range cases {
-		got := sanitizeURL(c.input)
-		for _, bad := range c.sensitiveValues {
-			if strings.Contains(got, bad) {
-				t.Errorf("sanitizeURL(%q) still contains sensitive value %q: %s", c.input, bad, got)
-			}
-		}
-		if c.safeParam != "" && !strings.Contains(got, c.safeParam) {
-			t.Errorf("sanitizeURL(%q) removed non-sensitive param %q: %s", c.input, c.safeParam, got)
-		}
+func TestSanitizeURL_ReportsOnlyOrigin(t *testing.T) {
+	got := sanitizeURL("https://user:sensitive@example.com:8443/private-path?custom-key=secret#fragment")
+	if got != "https://example.com:8443" {
+		t.Errorf("expected origin only, got %q", got)
 	}
 }
 
@@ -463,7 +435,7 @@ func TestRun_ComparisonEvidenceWhenBodiesMatch(t *testing.T) {
 
 func TestRun_EmitsValueFreeResponseProfiles(t *testing.T) {
 	tc := baseTC()
-	body := []byte(`{"id":42,"profile":{"email":"secret@example.com"}}`)
+	body := []byte(`{"id":42,"target-controlled-key":{"email":"secret@example.com"}}`)
 	eng := New(&stubExecutor{responses: map[string]int{"admin": 200, "user": 403}, body: map[string][]byte{"admin": body, "user": []byte(`{"error":"forbidden"}`)}})
 	result, err := eng.Run(context.Background(), tc)
 	if err != nil {
@@ -476,7 +448,7 @@ func TestRun_EmitsValueFreeResponseProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "secret@example.com") {
+	if strings.Contains(string(encoded), "secret@example.com") || strings.Contains(string(encoded), "target-controlled-key") {
 		t.Fatalf("result leaked response value: %s", encoded)
 	}
 	if !strings.Contains(string(encoded), `"response_profile"`) || !strings.Contains(string(encoded), `"schema_hash"`) {
@@ -863,8 +835,8 @@ func TestRun_TenantFieldReadFromOffendingResponse(t *testing.T) {
 	if f.Category != model.CategoryCrossTenantAccess {
 		t.Errorf("category = %q, want %q", f.Category, model.CategoryCrossTenantAccess)
 	}
-	if !hasEvidence(f, "resource_tenant=tenant-a") {
-		t.Errorf("evidence did not name the tenant read from the body: %v", f.Evidence)
+	if !hasEvidence(f, "resource_tenant_source=response") {
+		t.Errorf("evidence did not identify the response as the tenant source: %v", f.Evidence)
 	}
 }
 
@@ -889,8 +861,8 @@ func TestRun_TenantFieldMatchesCamelCaseResponse(t *testing.T) {
 	if len(res.Findings) != 1 {
 		t.Fatalf("expected 1 finding, got %d: %+v", len(res.Findings), res.Findings)
 	}
-	if f := res.Findings[0]; f.Category != model.CategoryCrossTenantAccess || !hasEvidence(f, "resource_tenant=tenant-a") {
-		t.Errorf("finding = %q %v, want %q naming resource_tenant=tenant-a", f.Category, f.Evidence, model.CategoryCrossTenantAccess)
+	if f := res.Findings[0]; f.Category != model.CategoryCrossTenantAccess || !hasEvidence(f, "resource_tenant_source=response") {
+		t.Errorf("finding = %q %v, want %q naming resource_tenant_source=response", f.Category, f.Evidence, model.CategoryCrossTenantAccess)
 	}
 }
 
@@ -941,7 +913,7 @@ func TestRun_BoundTenantWinsOverResponseField(t *testing.T) {
 	if len(res.Findings) != 1 || res.Findings[0].Category != model.CategoryCrossTenantAccess {
 		t.Fatalf("expected cross_tenant_access, got %+v", res.Findings)
 	}
-	if !hasEvidence(res.Findings[0], "resource_tenant=tenant-a") {
+	if !hasEvidence(res.Findings[0], "resource_tenant_source=binding") {
 		t.Errorf("bound tenant did not win: %v", res.Findings[0].Evidence)
 	}
 }
@@ -1224,7 +1196,7 @@ func TestRun_SensitiveTiersSplitIntoTwoCategories(t *testing.T) {
 	}
 }
 
-func TestRun_SensitiveEvidenceUsesPaths(t *testing.T) {
+func TestRun_SensitiveEvidenceOmitsTargetControlledPaths(t *testing.T) {
 	tc := baseTC()
 	tc.ExpectedAccess[1].ForbidSensitiveData = true
 	eng := New(&stubExecutor{
@@ -1236,8 +1208,8 @@ func TestRun_SensitiveEvidenceUsesPaths(t *testing.T) {
 		if f.Category != model.CategorySensitiveDataExposure {
 			continue
 		}
-		if !hasEvidence(f, "user.profile.ssn") {
-			t.Errorf("evidence should locate the leak by path: %v", f.Evidence)
+		if !hasEvidence(f, "leaked_fields=ssn") || hasEvidence(f, "user.profile") {
+			t.Errorf("evidence must use the safe field label without the target path: %v", f.Evidence)
 		}
 		return
 	}
@@ -1268,19 +1240,5 @@ func TestResult_PreflightFailedAndUnreached(t *testing.T) {
 				t.Errorf("Unreached = %v, want %v", got, c.unreach)
 			}
 		})
-	}
-}
-
-// Query parameter names are case-insensitive in practice; a capitalized secret
-// must not reach finding evidence.
-func TestSanitizeURL_RedactsSensitiveParamsCaseInsensitively(t *testing.T) {
-	got := sanitizeURL("https://example.com/r?Token=s3cret-1&API_KEY=s3cret-2&Access_Token=s3cret-3&page=2")
-	for _, bad := range []string{"s3cret-1", "s3cret-2", "s3cret-3"} {
-		if strings.Contains(got, bad) {
-			t.Errorf("sanitizeURL leaked %q: %s", bad, got)
-		}
-	}
-	if !strings.Contains(got, "page=2") {
-		t.Errorf("non-sensitive param removed: %s", got)
 	}
 }

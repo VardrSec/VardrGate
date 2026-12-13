@@ -321,7 +321,7 @@ func HeaderPresence(headers map[string]string) map[string]string {
 type ResponseProfile struct {
 	Kind       string   `json:"kind"`
 	SchemaHash string   `json:"schema_hash,omitempty"`
-	Fields     []string `json:"fields,omitempty"`
+	Fields     []string `json:"-"`
 	Truncated  bool     `json:"truncated,omitempty"`
 }
 
@@ -331,8 +331,8 @@ type ComparisonResult struct {
 	BodyMatch        bool     `json:"body_match"`
 	SchemaMatch      bool     `json:"schema_match"`
 	SharedFieldRatio float64  `json:"shared_field_ratio"`
-	FieldsOnlyInA    []string `json:"fields_only_in_a,omitempty"`
-	FieldsOnlyInB    []string `json:"fields_only_in_b,omitempty"`
+	FieldsOnlyInA    []string `json:"-"`
+	FieldsOnlyInB    []string `json:"-"`
 	SizeDiff         int64    `json:"size_diff"`
 	Notes            []string `json:"notes,omitempty"`
 }

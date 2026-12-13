@@ -13,6 +13,7 @@ import (
 	"github.com/VardrSec/vardrgate/internal/compare"
 	"github.com/VardrSec/vardrgate/internal/model"
 	"github.com/VardrSec/vardrgate/internal/requestguard"
+	"github.com/VardrSec/vardrgate/internal/responsebudget"
 )
 
 // Executor abstracts HTTP execution so the engine can be tested without a real network.
@@ -119,6 +120,7 @@ func (e *Engine) run(ctx context.Context, tc model.AuthorizationTestCase, checkp
 		return Result{}, err
 	}
 
+	ctx = responsebudget.With(ctx, responsebudget.CaseBytes)
 	// Setup runs first: it may supply the credentials the identities present or
 	// create the object the request under test targets.
 	vars, err := e.runSetup(ctx, tc)
@@ -304,15 +306,16 @@ func sensitiveDataFindings(tc model.AuthorizationTestCase, identity model.Identi
 			continue
 		}
 		severity := model.SeverityLow
-		paths := make([]string, 0, len(group))
+		fields := make([]string, 0, len(group))
 		tiers := map[model.SensitivityTier]struct{}{}
 		for _, h := range group {
 			if s := h.Tier.Severity(); s.Rank() > severity.Rank() {
 				severity = s
 			}
-			paths = append(paths, h.Path)
+			fields = append(fields, h.EvidenceField())
 			tiers[h.Tier] = struct{}{}
 		}
+		sort.Strings(fields)
 
 		message := fmt.Sprintf("identity %q received sensitive fields it must not see", identity.ID)
 		if cat == model.CategoryObjectPropertyExposure {
@@ -327,7 +330,7 @@ func sensitiveDataFindings(tc model.AuthorizationTestCase, identity model.Identi
 			Message:    message,
 			DetectedAt: time.Now().UTC(),
 			Evidence: []string{
-				fmt.Sprintf("leaked_fields=%s", strings.Join(paths, ",")),
+				fmt.Sprintf("leaked_fields=%s", strings.Join(fields, ",")),
 				fmt.Sprintf("sensitivity=%s", strings.Join(sortedTiers(tiers), ",")),
 				fmt.Sprintf("status_code=%d", exec.StatusCode),
 				fmt.Sprintf("identity_id=%s", identity.ID),
@@ -439,13 +442,17 @@ func classifyUnexpectedAccess(tc model.AuthorizationTestCase, identity model.Ide
 	}
 
 	if resTenant, ok := resourceTenant(res, exec); ok && identity.TenantID != "" && identity.TenantID != resTenant {
+		source := "response"
+		if res.TenantID != "" {
+			source = "binding"
+		}
 		return model.CategoryCrossTenantAccess, model.SeverityCritical, model.ConfidenceHigh,
-			fmt.Sprintf("tenant_isolation_broken: identity_tenant=%s resource_tenant=%s", identity.TenantID, resTenant)
+			"tenant_isolation_broken: resource_tenant_source=" + source
 	}
 
 	if res != nil && res.OwnerIdentity != "" && identity.ID != res.OwnerIdentity && (res.ObjectID != "" || res.Type != "") {
 		return model.CategoryPotentialBOLA, model.SeverityHigh, model.ConfidenceHigh,
-			fmt.Sprintf("object_ownership_violated: owner=%s object=%s", res.OwnerIdentity, resourceLabel(res))
+			fmt.Sprintf("object_ownership_violated: owner=%s", res.OwnerIdentity)
 	}
 
 	if res != nil && res.RequiredRole != "" && len(tc.RoleHierarchy) > 0 {
@@ -487,13 +494,6 @@ func roleRank(hierarchy []string, role string) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-func resourceLabel(res *model.Resource) string {
-	if res.ObjectID != "" {
-		return res.ObjectID
-	}
-	return res.Type
 }
 
 func accessDeniedFinding(tc model.AuthorizationTestCase, identity model.Identity, exec model.ExecutionResult, outcome model.ObservedOutcome, denyReason string) model.Finding {
@@ -681,9 +681,6 @@ func buildEvidence(tc model.AuthorizationTestCase, identity model.Identity, exec
 	if identity.Role != "" {
 		ev = append(ev, fmt.Sprintf("identity_role=%s", identity.Role))
 	}
-	if identity.TenantID != "" {
-		ev = append(ev, fmt.Sprintf("identity_tenant=%s", identity.TenantID))
-	}
 	return ev
 }
 
@@ -695,46 +692,26 @@ func joinInts(ns []int) string {
 	return strings.Join(parts, ",")
 }
 
-// sensitiveQueryParams are redacted from URLs appearing in evidence strings.
-var sensitiveQueryParams = []string{
-	"api_key", "apikey", "token", "access_token",
-	"secret", "key", "password", "auth", "authorization",
-}
-
-// isSensitiveQueryParam matches case-insensitively: servers commonly accept
-// ?Token= or ?API_KEY=, and evidence must not carry them either.
-func isSensitiveQueryParam(key string) bool {
-	for _, p := range sensitiveQueryParams {
-		if strings.EqualFold(key, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// sanitizeURL removes credentials from URLs before they are written into
-// evidence: userinfo (user:pass@host) is stripped entirely and known sensitive
-// query parameters are redacted.
+// sanitizeURL reports only the origin. Path, query and fragment components
+// can contain values substituted from credentials or from a setup response.
 func sanitizeURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "[invalid-url]"
 	}
-	if u.User != nil {
-		u.User = nil
-	}
-	q := u.Query()
-	redacted := false
-	for key := range q {
-		if isSensitiveQueryParam(key) {
-			q.Set(key, "[REDACTED]")
-			redacted = true
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+// DispatchBudget is an upper bound on outbound work before any request is sent.
+func DispatchBudget(tc model.AuthorizationTestCase) int {
+	perIdentity := 2 // preflight and the assessed request
+	if tc.WriteVerification != nil {
+		perIdentity += 3 // two baseline reads and one after-state read
+		if tc.WriteVerification.Reset != nil {
+			perIdentity++
 		}
 	}
-	if redacted {
-		u.RawQuery = q.Encode()
-	}
-	return u.String()
+	return len(tc.Setup) + len(tc.Identities)*perIdentity
 }
 
 // Validate reports whether a test case is internally consistent, without
@@ -750,6 +727,11 @@ func validate(tc model.AuthorizationTestCase) error {
 	}
 	if len(tc.Identities) == 0 {
 		return errors.New("test case must have at least one identity")
+	}
+
+	if len(tc.Identities) > 16 || len(tc.Setup) > 16 ||
+		len(tc.ExpectedAccess) > 16 || DispatchBudget(tc) > 96 {
+		return errors.New("test case exceeds the execution work budget")
 	}
 
 	ids := make(map[string]struct{}, len(tc.Identities))

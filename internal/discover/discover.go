@@ -16,6 +16,7 @@
 package discover
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"sort"
@@ -260,6 +261,12 @@ func filename(method, path string) string {
 	slug := strings.ToLower(strings.ToUpper(method) + path)
 	slug = strings.NewReplacer("/", "-", "{", "", "}", "", "_", "", " ", "-").Replace(slug)
 	slug = strings.Trim(slug, "-")
+	if len(slug) > 180 || strings.ContainsFunc(slug, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
+	}) {
+		sum := sha256.Sum256([]byte(method + " " + path))
+		slug = fmt.Sprintf("operation-%x", sum[:12])
+	}
 	return slug + ".policy.yaml"
 }
 

@@ -4,7 +4,7 @@ Keep the unresolved reviewed input and the Gate result from reproducing a
 defect. Confirm the actual authorization violation and the result's binding to
 that input; scanner findings alone do not establish that confirmation.
 
-Run the portable source through `run --cases reviewed.json --out result.json`
+Run the portable source through `run --allow-env --cases reviewed.json --out result.json`
 first. The CLI digests each original case before environment/setup expansion.
 Saving requires exactly one matching result, a matching `input_digest`, and a
 finding relevant to a reviewed identity and expectation with execution evidence.
@@ -16,7 +16,7 @@ that changes those details also requires a new run.
 ```sh
 vardrgate regression save --cases reviewed.json --result result.json \
   --case password-peer --out regressions/password-peer --confirmed
-vardrgate run --cases regressions/password-peer/cases.json \
+vardrgate run --allow-env --cases regressions/password-peer/cases.json \
   --fail-on high --fail-on-inconclusive --out results.json --sarif results.sarif
 ```
 

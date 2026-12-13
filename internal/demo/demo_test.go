@@ -84,7 +84,7 @@ func TestRun_CrossTenantEvidenceComesFromTheResponseBody(t *testing.T) {
 			continue
 		}
 		for _, ev := range f.Evidence {
-			if strings.Contains(ev, "resource_tenant=tenant-a") {
+			if strings.Contains(ev, "resource_tenant_source=response") {
 				return
 			}
 		}

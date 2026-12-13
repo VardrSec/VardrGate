@@ -55,6 +55,7 @@ type Case struct {
 
 // Options are the run-time values that are not part of the suite file.
 type Options struct {
+	LiteralEnvironment       bool
 	DenialProfiles           map[string]policy.DenialProfile
 	RequireIdentityPreflight *bool
 	// BaseOverride replaces the suite's base URL when set.
@@ -88,6 +89,10 @@ func Load(path string) (Suite, error) {
 // discovering authoring errors one partial run at a time is the wrong way to
 // find out.
 func (s Suite) Compile(dir string, opts Options) ([]Case, error) {
+	if len(s.Policies) > 128 {
+		return nil, errors.New("suite exceeds the 128-case limit")
+	}
+	expand := opts.expand
 	opts.DenialProfiles = s.DenialProfiles
 	if opts.RequireIdentityPreflight == nil {
 		opts.RequireIdentityPreflight = &s.RequireIdentityPreflight
@@ -96,7 +101,7 @@ func (s Suite) Compile(dir string, opts Options) ([]Case, error) {
 	if opts.BaseOverride != "" {
 		base = opts.BaseOverride
 	}
-	base, err := secretref.Expand(base)
+	base, err := expand(base)
 	if err != nil {
 		return nil, fmt.Errorf("suite: base: %w", err)
 	}
@@ -113,7 +118,11 @@ func (s Suite) Compile(dir string, opts Options) ([]Case, error) {
 		if ids, ok := identityFiles[path]; ok {
 			return ids, nil
 		}
-		ids, err := policy.LoadIdentities(path)
+		load := policy.LoadIdentities
+		if opts.LiteralEnvironment {
+			load = policy.LoadLiteralIdentities
+		}
+		ids, err := load(path)
 		if err != nil {
 			return nil, err
 		}
@@ -151,6 +160,13 @@ func (s Suite) Compile(dir string, opts Options) ([]Case, error) {
 	return cases, nil
 }
 
+func (opts Options) expand(value string) (string, error) {
+	if opts.LiteralEnvironment {
+		return value, nil
+	}
+	return secretref.Expand(value)
+}
+
 func (e Entry) compile(dir, base, defaultIdentities string, opts Options, loadIdentities func(string) ([]model.Identity, error)) (Case, error) {
 	if e.Policy == "" {
 		return Case{}, errors.New("policy is required")
@@ -163,13 +179,13 @@ func (e Entry) compile(dir, base, defaultIdentities string, opts Options, loadId
 
 	params := make(map[string]string, len(e.Params))
 	for name, val := range e.Params {
-		expanded, err := secretref.Expand(val)
+		expanded, err := opts.expand(val)
 		if err != nil {
 			return Case{}, fmt.Errorf("params.%s: %w", name, err)
 		}
 		params[name] = expanded
 	}
-	tenant, err := secretref.Expand(e.Tenant)
+	tenant, err := opts.expand(e.Tenant)
 	if err != nil {
 		return Case{}, fmt.Errorf("tenant: %w", err)
 	}
@@ -184,6 +200,7 @@ func (e Entry) compile(dir, base, defaultIdentities string, opts Options, loadId
 	}
 
 	tc, err := p.Compile(policy.Bindings{
+		LiteralEnvironment:       opts.LiteralEnvironment,
 		DenialProfiles:           opts.DenialProfiles,
 		RequireIdentityPreflight: opts.RequireIdentityPreflight != nil && *opts.RequireIdentityPreflight,
 		TestCaseID:               e.ID,

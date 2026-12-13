@@ -163,7 +163,7 @@ func TestCompactAuthorizationCases(t *testing.T) {
 					}
 					before := fixture.attemptCount()
 					requestsBefore := fixture.requestCount()
-					runErr := runCases([]string{"--cases", input, "--out", output, "--allow-private-targets", "--fail-on", "high", "--fail-on-inconclusive"})
+					runErr := runCases([]string{"--cases", input, "--allow-env", "--out", output, "--allow-private-targets", "--fail-on", "high", "--fail-on-inconclusive"})
 					if tc.ID == "unverified-write-environment" {
 						if runErr == nil || !strings.Contains(runErr.Error(), "explicit verification strategy requires environment synchronous_isolated") {
 							t.Fatalf("unsupported contract was not refused: %v", runErr)

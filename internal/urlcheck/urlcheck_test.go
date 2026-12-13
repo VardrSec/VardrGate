@@ -222,13 +222,15 @@ func TestCheckIP_JudgesTheIPv4InsideNAT64And6to4(t *testing.T) {
 		blockedDefault bool
 		blockedAlways  bool
 	}{
-		{"64:ff9b::7f00:1", true, false},       // NAT64 of 127.0.0.1
-		{"64:ff9b::a00:1", true, false},        // NAT64 of 10.0.0.1
-		{"64:ff9b::a9fe:a9fe", true, true},     // NAT64 of 169.254.169.254
-		{"2002:7f00:1::1", true, false},        // 6to4 of 127.0.0.1
-		{"2002:a9fe:a9fe::1", true, true},      // 6to4 of 169.254.169.254
-		{"64:ff9b::808:808", false, false},     // NAT64 of public 8.8.8.8
-		{"2001:4860:4860::8888", false, false}, // ordinary public IPv6
+		{"64:ff9b::7f00:1", true, false},      // NAT64 of 127.0.0.1
+		{"64:ff9b::a00:1", true, false},       // NAT64 of 10.0.0.1
+		{"64:ff9b::a9fe:a9fe", true, true},    // NAT64 of 169.254.169.254
+		{"2002:7f00:1::1", true, false},       // 6to4 of 127.0.0.1
+		{"2002:a9fe:a9fe::1", true, true},     // 6to4 of 169.254.169.254
+		{"64:ff9b::808:808", false, false},    // NAT64 of public 8.8.8.8
+		{"2001:4860:4860::8888", true, false}, // native IPv6 requires a trusted network
+		{"64:ff9b:1::1", true, true},          // local-use NAT64
+		{"2001::1", true, true},               // Teredo transition range
 	} {
 		err := CheckIP(net.ParseIP(c.ip), false)
 		if (err != nil) != c.blockedDefault {

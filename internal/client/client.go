@@ -12,6 +12,7 @@ import (
 
 	"github.com/VardrSec/vardrgate/internal/model"
 	"github.com/VardrSec/vardrgate/internal/requestguard"
+	"github.com/VardrSec/vardrgate/internal/responsebudget"
 	"github.com/VardrSec/vardrgate/internal/urlcheck"
 )
 
@@ -55,9 +56,10 @@ func NewWithConfig(httpClient *http.Client, cfg Config) *Client {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultTimeout
 	}
-	if cfg.MaxBodyBytes == 0 {
+	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = defaultMaxBodyBytes
 	}
+	cfg.MaxBodyBytes = min(cfg.MaxBodyBytes, responsebudget.CaseBytes)
 	if httpClient == nil {
 		httpClient = buildHTTPClient(cfg.AllowPrivateTargets)
 	}
@@ -70,6 +72,7 @@ func NewWithConfig(httpClient *http.Client, cfg Config) *Client {
 func buildHTTPClient(allowPrivate bool) *http.Client {
 	dialer := &net.Dialer{}
 	transport := &http.Transport{
+		MaxResponseHeaderBytes: 64 << 10,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -84,14 +87,25 @@ func buildHTTPClient(allowPrivate bool) *http.Client {
 				return nil, fmt.Errorf("host %q resolved to no addresses", host)
 			}
 
+			var selected net.IP
 			for _, a := range addrs {
-				if err := urlcheck.CheckIP(a.IP, allowPrivate); err != nil {
+				err := urlcheck.CheckIP(a.IP, allowPrivate)
+				if errors.Is(err, urlcheck.ErrUnclassifiedIPv6) {
+					continue
+				}
+				if err != nil {
 					return nil, errAddressBlocked
 				}
+				if selected == nil {
+					selected = a.IP
+				}
+			}
+			if selected == nil {
+				return nil, errAddressBlocked
 			}
 
 			// Dial the first validated address directly — no re-resolution.
-			return dialer.DialContext(ctx, network, net.JoinHostPort(addrs[0].IP.String(), port))
+			return dialer.DialContext(ctx, network, net.JoinHostPort(selected.String(), port))
 		},
 	}
 	return &http.Client{
@@ -109,6 +123,15 @@ func buildHTTPClient(allowPrivate bool) *http.Client {
 // with remaining identities.
 func (c *Client) Execute(ctx context.Context, identity model.Identity, tmpl model.RequestTemplate) model.ExecutionResult {
 	result := model.ExecutionResult{IdentityID: identity.ID}
+	maximum, consume := responsebudget.Limit(ctx, c.cfg.MaxBodyBytes)
+	var received int
+	defer func() { consume(received) }()
+	if maximum <= 0 {
+		result.Error = "aggregate response budget exhausted"
+		result.ErrorKind = model.ErrorKindBodySizeExceeded
+		result.ObservedOutcome = model.OutcomeError
+		return result
+	}
 	if c.cfg.RequestGuard != nil {
 		if err := c.cfg.RequestGuard.Allow(ctx, identity, tmpl); err != nil {
 			result.Error = "authorization request projection denied"
@@ -150,16 +173,17 @@ func (c *Client) Execute(ctx context.Context, identity model.Identity, tmpl mode
 	}
 	defer resp.Body.Close()
 
-	lr := io.LimitReader(resp.Body, c.cfg.MaxBodyBytes+1)
+	lr := io.LimitReader(resp.Body, maximum+1)
 	body, err := io.ReadAll(lr)
+	received = len(body)
 	if err != nil {
 		result.Error = "could not read response body"
 		result.ErrorKind = model.ErrorKindBodyRead
 		result.ObservedOutcome = model.OutcomeError
 		return result
 	}
-	if int64(len(body)) > c.cfg.MaxBodyBytes {
-		result.Error = fmt.Sprintf("response body exceeded maximum of %d bytes", c.cfg.MaxBodyBytes)
+	if int64(len(body)) > maximum {
+		result.Error = fmt.Sprintf("response body exceeded maximum of %d bytes", maximum)
 		result.ErrorKind = model.ErrorKindBodySizeExceeded
 		result.ObservedOutcome = model.OutcomeError
 		return result

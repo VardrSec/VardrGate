@@ -180,6 +180,7 @@ type SensitiveSpec struct {
 // test case: the environment base URL, path parameter values, and the actual
 // identities (each Role set to a logical name that appears in Policy.Expect).
 type Bindings struct {
+	LiteralEnvironment       bool
 	DenialProfiles           map[string]DenialProfile
 	RequireIdentityPreflight bool
 	TestCaseID               string
@@ -709,8 +710,10 @@ func (p Policy) compileVerify(b Bindings) ([]model.Identity, *model.WriteVerific
 			return nil, nil, fmt.Errorf("compile: verify.changed_to: %w", err)
 		}
 	}
-	if err := secretref.ExpandVerification(wv); err != nil {
-		return nil, nil, fmt.Errorf("compile: %w", err)
+	if !b.LiteralEnvironment {
+		if err := secretref.ExpandVerification(wv); err != nil {
+			return nil, nil, fmt.Errorf("compile: %w", err)
+		}
 	}
 	return executed, wv, nil
 }
