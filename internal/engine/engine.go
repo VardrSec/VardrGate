@@ -621,18 +621,19 @@ func corsFinding(tc model.AuthorizationTestCase, execByID map[string]model.Execu
 		// Keep one endpoint-level finding while retaining the identity that
 		// supplied the strongest observation.
 		if !found || severity.Rank() > strongest.Severity.Rank() {
+			probeOrigin := evidenceCORSOrigin(tc.CORS.ProbeOrigin)
 			strongest = model.Finding{
 				Category:   model.CategoryCORSMisconfiguration,
 				Severity:   severity,
 				Confidence: confidence,
 				IdentityID: identity.ID,
-				Message:    fmt.Sprintf("endpoint returned a permissive CORS policy for probe origin %q", tc.CORS.ProbeOrigin),
+				Message:    fmt.Sprintf("endpoint returned a permissive CORS policy for probe origin %q", probeOrigin),
 				DetectedAt: time.Now().UTC(),
 				Evidence: []string{
 					reason,
-					fmt.Sprintf("access_control_allow_origin=%s", acao),
+					fmt.Sprintf("access_control_allow_origin=%s", evidenceCORSOrigin(acao)),
 					fmt.Sprintf("access_control_allow_credentials=%t", credentials),
-					fmt.Sprintf("probe_origin=%s", tc.CORS.ProbeOrigin),
+					fmt.Sprintf("probe_origin=%s", probeOrigin),
 					fmt.Sprintf("observed_on_identity=%s", identity.ID),
 					fmt.Sprintf("url=%s %s", tc.Request.Method, sanitizeURL(tc.Request.URL)),
 				},
@@ -641,6 +642,13 @@ func corsFinding(tc model.AuthorizationTestCase, execByID map[string]model.Execu
 		}
 	}
 	return strongest, found
+}
+
+func evidenceCORSOrigin(value string) string {
+	if value == "*" || value == "null" {
+		return value
+	}
+	return sanitizeURL(value)
 }
 
 func describeACAO(reflected, wildcard bool) string {

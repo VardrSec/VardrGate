@@ -644,11 +644,11 @@ func TestRun_AuthenticatedStaysUnexpectedAccess(t *testing.T) {
 
 func TestRun_CORS_ReflectedWithCredentials(t *testing.T) {
 	tc := baseTC()
-	tc.CORS = &model.CORSCheck{ProbeOrigin: "https://evil.example"}
+	tc.CORS = &model.CORSCheck{ProbeOrigin: "https://probe.example/path-canary?query-canary=fixture"}
 	eng := New(&stubExecutor{
 		responses: map[string]int{"admin": 200, "user": 403},
 		headers: map[string]map[string]string{"admin": {
-			"Access-Control-Allow-Origin":      "https://evil.example",
+			"Access-Control-Allow-Origin":      tc.CORS.ProbeOrigin,
 			"Access-Control-Allow-Credentials": "true",
 		}},
 	})
@@ -667,6 +667,15 @@ func TestRun_CORS_ReflectedWithCredentials(t *testing.T) {
 	}
 	if f.Severity != model.SeverityHigh {
 		t.Errorf("reflected+credentials should be high, got %q", f.Severity)
+	}
+	evidence := strings.Join(f.Evidence, "\n")
+	output := f.Message + "\n" + evidence
+	if strings.Contains(output, "path-canary") || strings.Contains(output, "query-canary") {
+		t.Fatal("CORS finding included a path or query from the probe")
+	}
+	if !strings.Contains(evidence, "probe_origin=https://probe.example") ||
+		!strings.Contains(evidence, "access_control_allow_origin=https://probe.example") {
+		t.Fatal("CORS finding did not preserve the probe and response origin")
 	}
 }
 
