@@ -39,6 +39,12 @@ for local Runner workspaces without Map or PostgreSQL. Both installation paths
 use the same Gate engine at the distribution's pinned revision. They do not
 require you to configure Gate's separate HTTP job queue.
 
+Full and Mapless run Gate in Linux containers. See the distribution's
+[platform guide](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md)
+for tested Windows and Ubuntu installation paths and Docker requirements.
+The native Gate binaries below have their own platform targets; their availability
+does not establish support for a host-native Full or Mapless installation.
+
 Gate evaluates the supplied cases; it does not grant permission to test a target
 or infer the business rules omitted from a policy. The distribution and Runner
 own their execution-authorization, credential-grant and lifecycle controls.
@@ -55,6 +61,12 @@ needed. See [v0.2.0 installation and upgrade notes](docs/releases/v0.2.0.md).
 Version v0.2.0 includes `--literal-job`, `--strict-identity-preflight` and
 `--fail-on-inconclusive`. The older v0.1.0 archives lack these controls.
 The [strict-CI guide](docs/strict-ci.md) also provides an exact source build.
+
+The policy and job examples in this README describe the current source, including
+`--allow-env`, which was added after v0.2.0. Build from source below for those
+examples. Release binaries contain the features from their tagged revision;
+consult the matching release notes. A source version or build target alone does
+not mean that a corresponding release archive has been published.
 
 ```sh
 vardrgate demo
@@ -87,6 +99,11 @@ cd VardrGate
 go build ./cmd/vardrgate
 ```
 
+The shell examples use POSIX syntax. For a native Windows build, Go writes
+`vardrgate.exe`; invoke it as `.\vardrgate.exe` in PowerShell and set environment
+variables with `$env:NAME = 'value'`. On POSIX shells, invoke a local build as
+`./vardrgate`, or put the built binary on your `PATH` for the commands below.
+
 ## Test one endpoint
 
 Bind a policy to an environment and a set of identities:
@@ -94,7 +111,7 @@ Bind a policy to an environment and a set of identities:
 ```sh
 export VARDRGATE_OWNER_TOKEN=... VARDRGATE_OTHER_USER_TOKEN=...
 
-vardrgate policy run \
+vardrgate policy run --allow-env \
   --policy examples/profile_ownership.policy.yaml \
   --base https://api.example.com \
   --param user_id=42 \
@@ -104,8 +121,9 @@ vardrgate policy run \
 
 Each identity's `role` matches a key under the policy's `expect`. Credential
 values may reference environment variables as `${VAR}`, so the identities file is
-committed next to the policy without containing a secret. An unset variable is an
-error, not an empty token.
+committed next to the policy without containing a secret. Use `--allow-env` only
+for trusted definitions that need this expansion; otherwise references remain
+literal. With expansion enabled, an unset variable is an error, not an empty token.
 
 Supported credential types are `bearer`, `api_key_header` and `static_header`. A
 session cookie is a `static_header` whose `header` is `Cookie`. An anonymous
@@ -160,11 +178,11 @@ Run both examples from the repository root with the binary built from this check
   export VARDRGATE_OWNER_TOKEN=example-owner VARDRGATE_OTHER_USER_TOKEN=example-other
   export VARDRGATE_BASE_URL=https://api.example.invalid VARDRGATE_OWNER_USER_ID=42
 
-  ./vardrgate policy validate --policy examples/profile_ownership.policy.yaml \
+  ./vardrgate policy validate --allow-env --policy examples/profile_ownership.policy.yaml \
     --identities examples/identities.json --base "$VARDRGATE_BASE_URL" \
     --param user_id="$VARDRGATE_OWNER_USER_ID"
 
-  ./vardrgate policy validate --suite examples/suite.yaml
+  ./vardrgate policy validate --allow-env --suite examples/suite.yaml
 )
 ```
 
@@ -657,8 +675,8 @@ fresh job only after deciding that replay is safe. The original remains claimed
 for audit; there is no automatic requeue or forced lease takeover. Set
 `VARDRGATE_DB` to a file path for a durable
 queue (SQLite) whose jobs survive a restart; unset uses an in-memory store.
-PostgreSQL remains a planned driver behind the same `Store` interface; it is not
-implemented in Gate. VardrMap's separate backend uses PostgreSQL.
+PostgreSQL is not implemented in Gate's job store. VardrMap's separate backend
+uses PostgreSQL.
 
 ### Using Map as the control plane
 
@@ -693,9 +711,10 @@ sanitized result JSON. `examples/job_profile_check.json` is a **template** — i
 tokens and its `localhost:8081` URL are placeholders to replace, not a target
 that exists. Use `vardrgate demo` for something that runs as shipped.
 
-`${VAR}` references in a job are expanded from Gate's environment. Add
-`--literal-job` when the caller has already resolved every credential: the
-envelope is then used exactly as written. VardrRunner passes it on every job.
+`${VAR}` references in a job remain literal by default. Use `--allow-env` only
+for a trusted job that needs environment expansion. `--literal-job` explicitly
+requires the envelope to be used as written and cannot be combined with
+`--allow-env`. VardrRunner passes `--literal-job` after resolving credentials.
 
 ## Security defaults
 
@@ -720,4 +739,6 @@ envelope is then used exactly as written. VardrRunner passes it on every job.
 
 ## Releases
 
-Release archives include checksums and provenance attestations. See the [changelog](CHANGELOG.md) for release notes.
+The release workflow generates checksums and provenance attestations. Check the
+selected release's assets and provenance; older archives can predate attestation
+support. See the [changelog](CHANGELOG.md) for release notes.

@@ -1,15 +1,16 @@
 # Reproducible Gate release artifacts
 
-The release build now exports the same committed Git tree twice into independent
-source directories, uses separate Go module/build caches, verifies all downloaded
-modules and refuses go.mod/go.sum changes. Compilation then runs with GOPROXY=off,
+The [release workflow](../.github/workflows/release.yml) exports the same committed
+Git tree twice into independent source directories, uses separate Go module/build
+caches, verifies all downloaded modules and refuses go.mod/go.sum changes.
+Compilation then runs with GOPROXY=off,
 CGO_ENABLED=0, the pinned Go compiler, `-mod=readonly -trimpath -buildvcs=false`,
 and the existing `-s -w -X main.version=<tag>` version flags.
 
 Binary bytes and final archive bytes must match before an artifact is uploaded.
 Both build paths are compared; a success message is not substituted for `cmp`.
-The Linux binary's version subcommand remains checked. Matrix platforms retain
-these same comparisons; each platform must pass its own job.
+The Linux amd64 binary's version subcommand is also checked. Each target in the
+build matrix performs the same byte comparisons.
 
 Ambient VCS discovery is disabled deliberately. Exported source should not change
 behavior when a parent directory happens to contain a repository, or due to
@@ -25,9 +26,9 @@ archives are consequently larger than compressed releases. ZIP dates are fixed
 to 1980-01-01. Test coverage verifies mtime independence, exact membership,
 metadata, missing-input refusal, and refusal to overwrite an artifact.
 
-Local Linux/amd64 qualification used the pinned Gate 0.3.0 source and Go 1.27.4.
-Two separate module/build caches and source paths produced identical binaries.
-Other platforms require their workflow result; this does not claim container
-image reproducibility, independently rebuilt compiler provenance, or completion
-of licensing/vulnerability gates. Existing release/attestation permissions and
-tag-only publication conditions are unchanged. No release is published by a PR.
+These checks cover native Gate binaries and their archives. Cross-compilation
+and matching bytes do not establish runtime compatibility, container image
+reproducibility, or reproducibility of the compiler itself. Refer to
+[GitHub Releases](https://github.com/VardrSec/VardrGate/releases) for published
+artifacts and their source revisions; a successful build alone does not make
+an archive available as a release.
