@@ -487,9 +487,9 @@ Flags:
 		return err
 	}
 	if !execute {
-		summary := "Validated " + plural(len(cases), "case", "cases") + ".\n"
+		summary := terminalStyle(os.Stdout, "92", "Validated "+plural(len(cases), "case", "cases")+".") + "\n"
 		if len(missingRoles) > 0 {
-			summary += report.MissingRoleWarning(missingRoles) + "\n"
+			summary += terminalStyle(os.Stdout, "33", report.MissingRoleWarning(missingRoles)) + "\n"
 		}
 		_, err := fmt.Print(summary)
 		return err

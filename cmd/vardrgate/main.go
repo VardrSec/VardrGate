@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strings"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=v1.2.3".
@@ -87,13 +88,13 @@ func main() {
 	var ee exitError
 	if errors.As(err, &ee) {
 		if ee.err != nil {
-			fmt.Fprintln(os.Stderr, "error:", ee.err)
+			fmt.Fprintln(os.Stderr, terminalStyle(os.Stderr, "91", "error:"), ee.err)
 		}
 		os.Exit(ee.code)
 	}
 	// flag.ContinueOnError has already printed usage for -h.
 	if !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, terminalStyle(os.Stderr, "91", "error:"), err)
 	}
 	os.Exit(exitUsage)
 }
@@ -110,8 +111,18 @@ func versionString() string {
 	return "dev"
 }
 
+func terminalStyle(w io.Writer, code, value string) string {
+	file, ok := w.(*os.File)
+	_, noColor := os.LookupEnv("NO_COLOR")
+	if !ok || noColor || os.Getenv("TERM") == "dumb" ||
+		!supportsTerminalColor(file.Fd()) {
+		return value
+	}
+	return "\x1b[" + code + "m" + value + "\x1b[0m"
+}
+
 func usage(w io.Writer) {
-	fmt.Fprint(w, `vardrgate — continuous API authorization assurance
+	help := `vardrgate — continuous API authorization assurance
 
 Usage:
   vardrgate <command> [flags]
@@ -153,5 +164,18 @@ Examples:
   vardrgate policy run --suite suite.yaml --fail-on high \
       --format text --sarif vardrgate.sarif
   vardrgate run --cases cases.json --fail-on critical
-`)
+`
+	for index, line := range strings.SplitAfter(help, "\n") {
+		text := strings.TrimSuffix(line, "\n")
+		if index == 0 || strings.HasSuffix(text, ":") {
+			text = terminalStyle(w, "36", text)
+		} else if strings.HasPrefix(text, "  vardrgate ") || strings.HasPrefix(text, "  --") {
+			text = terminalStyle(w, "33", text)
+		} else if fields := strings.Fields(text); strings.HasPrefix(text, "  ") && len(fields) > 1 &&
+			strings.HasPrefix(text, "  "+fields[0]+" ") && strings.Contains(" demo policy run discover gen coverage regression serve version help ", " "+fields[0]+" ") {
+			command := "  " + fields[0]
+			text = "  " + terminalStyle(w, "33", fields[0]) + text[len(command):]
+		}
+		fmt.Fprint(w, text, line[len(strings.TrimSuffix(line, "\n")):])
+	}
 }
